@@ -29,13 +29,13 @@ export function formatCompactNumber(n) {
   return parts ? `${parts.num}${parts.mag}` : "-";
 }
 
-export function formatCompactWithUnit(n, unit, lang = "en") {
+export function formatCompactWithUnit(n, unit, lang = "en", { tomanWord = false } = {}) {
   const parts = formatCompactParts(n);
   if (!parts) return "-";
   const { num, mag } = parts;
-  if (!mag) return `${num}${unitSuffix(unit, lang)}`;
-  if (unit === "toman" && lang === "fa") return `${num} ${mag} تومان`;
-  const sym = unitSuffix(unit, lang).trim();
+  if (!mag) return `${num}${unitSuffix(unit, lang, { tomanWord })}`;
+  if (unit === "toman" && tomanWord && lang === "fa") return `${num} ${mag} تومان`;
+  const sym = unitSuffix(unit, lang, { tomanWord }).trim();
   return sym ? `${num} ${mag}${sym}` : `${num}${mag}`;
 }
 
@@ -50,23 +50,23 @@ export function formatExactNumber(n, { decimals } = {}) {
 
 const RTL_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
-export function unitSuffix(unit, lang = "en") {
-  if (unit === "toman") return lang === "fa" ? " تومان" : " T";
+export function unitSuffix(unit, lang = "en", { tomanWord = false } = {}) {
+  if (unit === "toman") return tomanWord && lang === "fa" ? " تومان" : " T";
   if (unit === "usd") return " $";
   if (unit === "pt") return " pt";
   return "";
 }
 
-export function formatMcapSuffix(snap, lang = "fa") {
+export function formatMcapSuffix(snap, lang = "fa", { tomanWord = false } = {}) {
   if (!snap || !validNumber(snap.mcap) || snap.mcap <= 0) return "";
-  return formatCompactWithUnit(snap.mcap, snap.mcapUnit || "usd", lang);
+  return formatCompactWithUnit(snap.mcap, snap.mcapUnit || "usd", lang, { tomanWord });
 }
 
-export function formatPriceCell(snap, lang = "fa", { compact = false, showMcap = false } = {}) {
+export function formatPriceCell(snap, lang = "fa", { compact = false, showMcap = false, tomanWord = false } = {}) {
   if (!snap || !validNumber(snap.price)) return "-";
   const num = compact ? formatCompactNumber(snap.price) : formatExactNumber(snap.price);
-  const base = `${num}${unitSuffix(snap.unit, lang)}`;
-  const mcapText = showMcap ? formatMcapSuffix(snap, lang) : "";
+  const base = `${num}${unitSuffix(snap.unit, lang, { tomanWord })}`;
+  const mcapText = showMcap ? formatMcapSuffix(snap, lang, { tomanWord }) : "";
   if (!mcapText) return base;
   if (lang !== "fa") return `${base} · ${mcapText}`;
   const baseRtl = RTL_CHAR_RE.test(base);
@@ -219,9 +219,7 @@ export function formatTargetAlertNotification(events, _nowMs, { lang = "fa" } = 
     const icon = ev.dir === "above" ? "🔺" : "🔻";
     const name = `${icon} <b>${escapeHtml(rtl ? ev.fa : ev.en)}</b>`;
     const val = escapeHtml(formatPriceCell(ev.snap, lang));
-    const suffix = unitSuffix(ev.snap?.unit, lang);
-    const numGoal = `${ev.dir === "above" ? "≥" : "≤"} ${formatExactNumber(ev.target)}`;
-    const goal = rtl && ev.snap?.unit === "toman" ? `\u200E${numGoal}\u200E${suffix}` : `${numGoal}${suffix}`;
+    const goal = `${ev.dir === "above" ? "≥" : "≤"} ${formatExactNumber(ev.target)}${unitSuffix(ev.snap?.unit, lang)}`;
     return [name, val, escapeHtml(goal)];
   });
   return tableSpec({ title: "", headers, rows, rtl });

@@ -297,7 +297,7 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
     }
     const rtl = lang === "fa";
     const name = rtl ? snap.fa : snap.en;
-    const priceText = formatPriceCell(snap, lang, { showMcap: true });
+    const priceText = formatPriceCell(snap, lang, { showMcap: true, tomanWord: rtl });
     const hasRtl = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(priceText);
     const safePriceHtml = rtl && !hasRtl ? `\u200E${escapeHtml(priceText)}\u200E` : escapeHtml(priceText);
     const sep = rtl ? " \u200F· " : " · ";
@@ -422,10 +422,10 @@ function tomanPerUnit(unitId, byId) {
   return null;
 }
 
-function formatExcOutput(unitId, val, lang = "fa") {
+function formatExcOutput(unitId, val, lang = "fa", { tomanWord = false } = {}) {
   const rtl = lang === "fa";
   const labels = {
-    toman: { label: rtl ? "تومان" : "Toman", suffix: rtl ? " تومان" : " T", decimals: 0 },
+    toman: { label: rtl ? "تومان" : "Toman", suffix: tomanWord && rtl ? " تومان" : " T", decimals: 0 },
     usd: { label: rtl ? "دلار" : "USD", suffix: " $", decimals: 2 },
     eur: { label: rtl ? "یورو" : "EUR", suffix: " €", decimals: 2 },
     gbp: { label: rtl ? "پوند" : "GBP", suffix: " £", decimals: 2 },
@@ -566,8 +566,8 @@ export async function handleExcCommand(env, message, args = [], nowMs = Date.now
       return sendMessageSpec(env, dest, replyTextSpec([`نرخ <b>${escapeHtml(toUnit)}</b> در حال حاضر موجود نیست.`], { replyTo: message.message_id }));
     }
     const outVal = totalToman / toRate;
-    const fromOut = formatExcOutput(fromUnit, amount, lang);
-    const toOut = formatExcOutput(toUnit, outVal, lang);
+    const fromOut = formatExcOutput(fromUnit, amount, lang, { tomanWord: true });
+    const toOut = formatExcOutput(toUnit, outVal, lang, { tomanWord: true });
     return sendMessageSpec(
       env,
       dest,

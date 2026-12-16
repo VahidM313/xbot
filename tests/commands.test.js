@@ -183,7 +183,7 @@ describe("consolidated commands, prices, /exc, and dashboard", () => {
     expect(statusHtml).toContain("Slave");
   });
 
-  test("/price sends table by default (no dashboard PNG), diff adds 1M/1Y + stock mcap delta, and uses تومان in Persian (not TMN)", async () => {
+  test("/price sends table by default (no dashboard PNG), diff adds 1M/1Y + stock mcap delta, uses T in tables and تومان in single-item fa", async () => {
     const env = makeEnv({ RENDER_URL: "https://xbot.vercel.app/api/card", RENDER_SECRET: "sec" });
     const { tgCalls, cardCalls } = fakeWorld();
 
@@ -194,7 +194,7 @@ describe("consolidated commands, prices, /exc, and dashboard", () => {
     expect(defaultHtml).not.toContain("1M");
     expect(defaultHtml).toContain("tgju");
     expect(defaultHtml).toContain("yh");
-    expect(defaultHtml).toContain(" تومان");
+    expect(defaultHtml).toContain(" T");
     expect(defaultHtml).not.toContain("TMN");
     expect(defaultHtml).not.toContain("(تومان)");
     expect(defaultHtml).toContain("یواس‌دی کوین");

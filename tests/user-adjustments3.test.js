@@ -92,7 +92,7 @@ describe("user round-3 adjustments", () => {
     await runPrices(env, Date.now());
     const html = sent.at(-1).rich_message.html;
     expect(html).toContain("<table");
-    expect(html).toContain("110,000 تومان");
+    expect(html).toContain("110,000 T");
     expect(html).not.toContain("tgju");
     expect(html).not.toContain("07:00");
   });
@@ -241,15 +241,16 @@ describe("user round-3 adjustments", () => {
     expect(cryptoTable).toContain("+1.5% ·");
     expect(cryptoTable).not.toContain("(");
 
-    // Stock table uses شاخص and ارزش بازار instead of قیمت
+    // Stock table uses شاخص and ارزش بازار instead of قیمت, and uses T/BT in tables
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price stock", message_id: 8 });
     const stockTable = sent.at(-1).rich_message.html;
     expect(stockTable).toContain("شاخص");
     expect(stockTable).toContain("ارزش بازار");
     expect(stockTable).not.toContain("قیمت");
     expect(stockTable).toContain("بورس تهران");
-    expect(stockTable).toContain("100,000 B تومان");
+    expect(stockTable).toContain("100,000 BT");
     expect(stockTable).toContain("50,000 B$");
+    expect(stockTable).not.toContain("تومان");
     expect(stockTable).not.toContain("(");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/cfg lang en", message_id: 9 });

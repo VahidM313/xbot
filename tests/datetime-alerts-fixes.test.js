@@ -128,7 +128,7 @@ describe("tgju silver oz, separate step vs target alert tables, and tracking fix
       { lang: "fa" }
     );
     expect(stepSpec.sections[0].headers).toEqual(["هشدار قیمت", "قیمت", "تغییر", "درصد", "قیمت قبلی"]);
-    expect(stepSpec.sections[0].rows[0]).toEqual(["<b>دلار آمریکا</b>", "105,000 تومان", "+5,000 تومان", "+5.00%", "100,000 تومان"]);
+    expect(stepSpec.sections[0].rows[0]).toEqual(["<b>دلار آمریکا</b>", "105,000 T", "+5,000 T", "+5.00%", "100,000 T"]);
 
     const targetSpec = formatTargetAlertNotification(
       [
@@ -171,7 +171,7 @@ describe("tgju silver oz, separate step vs target alert tables, and tracking fix
     await runPrices(env, 5 * 3600 * 1000);
     expect(sent.length).toBe(2);
     expect(sent[0].rich_message.html).toContain("قیمت قبلی");
-    expect(sent[0].rich_message.html).toContain("100,000 تومان");
+    expect(sent[0].rich_message.html).toContain("100,000 T");
     expect(sent[1].rich_message.html).toContain("هشدار هدف");
   });
 
