@@ -143,6 +143,8 @@ describe("user round-2 refinements: headerless /status with Vercel+CF bars, /usa
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/cfg src usdt alch", message_id: 1 });
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usd", message_id: 2 });
+    const fetchesAfterFirst = tgjuFetches;
+    expect(fetchesAfterFirst).toBeGreaterThan(0);
     const usdHtml = tgCalls.at(-1).rich_message.html;
     expect(usdHtml).not.toContain("+2.5%");
     expect(usdHtml).toContain("100,000 تومان");
@@ -156,7 +158,7 @@ describe("user round-2 refinements: headerless /status with Vercel+CF bars, /usa
     expect(tabHtml).not.toContain("<h3>");
     expect(tabHtml).toContain("<table");
     // Sources cache prevented redundant HTTP fetches across calls with overrides
-    expect(tgjuFetches).toBe(1);
+    expect(tgjuFetches).toBe(fetchesAfterFirst);
   });
 
   test("parseTgju and parseAlanchandLive only emit source timestamps (never local Date.now), and /exc includes all Persian coins without header or English duplicates", async () => {

@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { applyConfig } from "../src/config.js";
 import { dispatchCommand } from "../src/commands/router.js";
-import { clearPriceCaches, handleAlertCommand, runPrices } from "../src/features/prices/bot.js";
-import { parseTgju } from "../src/features/prices/sources.js";
+import { clearPriceCaches, getPriceSnapshots, handleAlertCommand, runPrices } from "../src/features/prices/bot.js";
+import { fetchTgju, parseTgju } from "../src/features/prices/sources.js";
 import { formatAlertNotification, formatTargetAlertNotification } from "../src/features/prices/view.js";
 import { activityTier, runTrackingCycle } from "../src/features/tracking.js";
 import { fetchOwnPosts, snowflakeIdAt } from "../src/platforms/x/feed.js";
@@ -741,5 +741,98 @@ describe("/date, /cvt, /cvtt, /cvdt, /cvdti, negative-top /time sorting, and leg
     await runTrackingCycle(env, { listNames: ["dev"], nowMs });
     expect(sent.length).toBe(1);
     expect(sent[0].rich_message.html).toContain("Root post");
+  });
+
+  test("fetchTgju splits keys into <=10 batches with cache-buster, stale tgju falls back to fresh isig, and alerts respect chat priceSources", async () => {
+    const tgjuUrls = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("api.tgju.org/v1/widget/tmp")) {
+        tgjuUrls.push(u);
+        return new Response(JSON.stringify({ response: { indicators: [] } }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+    await fetchTgju();
+    expect(tgjuUrls.length).toBeGreaterThanOrEqual(3);
+    for (const u of tgjuUrls) {
+      const keysParam = new URL(u).searchParams.get("keys") || "";
+      expect(keysParam.split(",").length).toBeLessThanOrEqual(10);
+      expect(new URL(u).searchParams.has("_")).toBe(true);
+    }
+
+    // Stale tgju (2 hours old) automatically falls back to fresh isig
+    const nowMs = Date.UTC(2026, 11, 16, 16, 0, 0); // 19:30 Tehran (1405/09/25)
+    const env = makeEnv();
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("api.tgju.org/v1/widget/tmp")) {
+        return new Response(JSON.stringify({
+          response: {
+            indicators: [
+              { name: "crypto-tether-irr", p: "2900000", t: "17:00:00", updated_at: "2026-12-16 17:00:00" },
+            ],
+          },
+        }), { status: 200 });
+      }
+      if (u.includes("signalpardazgroup.com/service/signalData@4.0.0/list")) {
+        return new Response(JSON.stringify({
+          data: {
+            cryptocurrency: [{ unique: "tether", toomanPrice: "296000", jDate: "14050925", time: "19:29:00" }],
+          },
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    const snaps = await getPriceSnapshots(env, nowMs, { fresh: true, needHistory: false, needStocks: false, needEnergyPages: false });
+    const usdtSnap = snaps.find((s) => s.id === "usdt");
+    expect(usdtSnap?.source).toBe("isig");
+    expect(usdtSnap?.price).toBe(296000);
+
+    // Per-chat priceSources overrides (e.g. legacySrc/chat cfg usdt: "isig") are respected in runPrices alert evaluation
+    const sent = [];
+    let isigUsdt = "296000";
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        sent.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+      }
+      if (u.includes("api.tgju.org/v1/widget/tmp")) {
+        return new Response(JSON.stringify({
+          response: {
+            indicators: [
+              { name: "crypto-tether-irr", p: "2910000", t: "19:30:00", updated_at: "2026-12-16 19:30:00" },
+            ],
+          },
+        }), { status: 200 });
+      }
+      if (u.includes("signalpardazgroup.com/service/signalData@4.0.0/list")) {
+        return new Response(JSON.stringify({
+          data: {
+            cryptocurrency: [{ unique: "tether", toomanPrice: isigUsdt, jDate: "14050925", time: "19:30:00" }],
+          },
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    const env2 = makeEnv();
+    await env2.DB.prepare("CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER)").run();
+    await priceRepo.savePriceConfig(env2, {
+      alerts: [
+        { id: "usdt_1", chatId: "10", itemId: "usdt", kind: "step", stepKind: "abs", stepVal: 1000, anchor: null, anchorAt: 0, lastFiredAt: 0 },
+      ],
+      legacySrc: { "10": { usdt: "isig" } },
+    });
+    await runPrices(env2, nowMs); // anchors at isig 296,000 (not tgju 291,000)
+    expect(sent.length).toBe(0);
+
+    isigUsdt = "297500";
+    await runPrices(env2, nowMs + 20 * 60_000);
+    expect(sent.length).toBe(1);
+    expect(sent[0].rich_message.html).toContain("296,000T");
+    expect(sent[0].rich_message.html).toContain("297,500T");
   });
 });

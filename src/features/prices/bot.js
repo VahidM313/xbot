@@ -33,6 +33,7 @@ import {
 export const PRICE_CRON = "*/5 * * * *";
 const HISTORY_KEEP_DAYS = DAYS_PER_YEAR + 5;
 const CACHE_TTL_MS = 60_000;
+const STALE_SOURCE_GAP_MS = 30 * 60_000;
 
 let sourcesCache = { ts: 0, sources: null, hasStocks: false, hasEnergyPages: false };
 
@@ -93,6 +94,7 @@ export async function getPriceSnapshots(
 
   const snaps = [];
   for (const item of PRICE_ITEMS) {
+    const explicitSrc = preferredSrc || priceSources?.items?.[item.id] || priceSources?.cats?.[item.cat] || priceSources?.default || null;
     const srcOrder = [
       preferredSrc,
       priceSources?.items?.[item.id],
@@ -101,14 +103,19 @@ export async function getPriceSnapshots(
       item.pref,
       ...Object.keys(item.sources),
     ].filter((s, i, a) => s && a.indexOf(s) === i);
-    let chosen = null;
-    for (const src of srcOrder) {
-      const key = item.sources[src];
-      const entry = key ? sources[src]?.[key] : null;
-      if (entry && validNumber(entry.price)) {
-        chosen = entry;
-        break;
-      }
+    const validEntries = srcOrder
+      .map((src) => {
+        const key = item.sources[src];
+        const entry = key ? sources[src]?.[key] : null;
+        return entry && validNumber(entry.price) ? entry : null;
+      })
+      .filter(Boolean);
+    let chosen = validEntries[0] || null;
+    if (chosen && !explicitSrc && validNumber(chosen.updatedAtMs) && nowMs - chosen.updatedAtMs > STALE_SOURCE_GAP_MS) {
+      const fresher = validEntries.find(
+        (alt) => validNumber(alt.updatedAtMs) && nowMs - alt.updatedAtMs <= STALE_SOURCE_GAP_MS
+      );
+      if (fresher) chosen = fresher;
     }
     if (!chosen) continue;
 
@@ -843,10 +850,26 @@ export async function runPrices(env, nowMs = Date.now()) {
   }
 
   const byId = new Map(snaps.map((s) => [s.id, s]));
+  const alertChatIds = [...new Set((cfg.alerts || []).map((a) => String(a.chatId)))];
+  const alertSourcesByChat = new Map(
+    await Promise.all(
+      alertChatIds.map(async (cid) => {
+        const kvSrc = await chatRepo.getPriceSources(env, cid);
+        return [cid, mergeLegacySources(kvSrc, cfg, cid)];
+      })
+    )
+  );
   const triggeredByChat = new Map();
   let alertsChanged = false;
   const nextAlerts = (cfg.alerts || []).map((a) => {
-    const updated = evaluateAlert(a, byId.get(a.itemId), nowMs, triggeredByChat);
+    const baseSnap = byId.get(a.itemId);
+    const chatSrc = alertSourcesByChat.get(String(a.chatId));
+    const overrideSrc = chatSrc?.items?.[a.itemId] || (baseSnap ? chatSrc?.cats?.[baseSnap.cat] : null) || chatSrc?.default || null;
+    const altEntry = overrideSrc && baseSnap?._allSources?.[overrideSrc];
+    const snap = altEntry && validNumber(altEntry.price)
+      ? { ...baseSnap, price: altEntry.price, source: altEntry.source, time: altEntry.time || "" }
+      : baseSnap;
+    const updated = evaluateAlert(a, snap, nowMs, triggeredByChat);
     if (updated !== a) alertsChanged = true;
     return updated;
   });

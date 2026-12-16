@@ -1,9 +1,26 @@
 import { PRICE_ITEMS } from "./catalog.js";
 import { fetchWithTimeout } from "../../util.js";
-import { gregorianToJalaliKey, latinDigits, normalizeClockTime, parseNum, pctDiff } from "./time.js";
+import { TEHRAN_OFFSET_MS, gregorianToJalaliKey, jalaliToGregorian, latinDigits, normalizeClockTime, parseNum, pctDiff } from "./time.js";
 
 const UA = "Mozilla/5.0 (compatible; XBot/2.1)";
 const TIMEOUT_MS = 4500;
+const TGJU_BATCH_SIZE = 10;
+
+function parseTehranUpdatedAt(raw) {
+  const m = String(raw || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$/);
+  if (!m) return null;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])) - TEHRAN_OFFSET_MS;
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function parseIsigUpdatedAt(jDate, timeStr) {
+  const jd = latinDigits(jDate).replace(/[^\d]/g, "");
+  const tm = latinDigits(timeStr).match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (!/^\d{8}$/.test(jd) || !tm) return null;
+  const [gy, gm, gd] = jalaliToGregorian(Number(jd.slice(0, 4)), Number(jd.slice(4, 6)), Number(jd.slice(6, 8)));
+  const ms = Date.UTC(gy, gm - 1, gd, Number(tm[1]), Number(tm[2]), Number(tm[3] || 0)) - TEHRAN_OFFSET_MS;
+  return Number.isFinite(ms) ? ms : null;
+}
 
 const USD_OR_POINTS_TGJU = new Set([
   "ons", "silver", "oil_brent", "131400", "oil_natural_gas", "bourse",
@@ -28,22 +45,36 @@ export function parseTgju(indicators = []) {
     if (price === null) continue;
     const dp = parseNum(row.dp);
     const d24h = dp === null ? null : row.dt === "low" ? -Math.abs(dp) : Math.abs(dp);
-    const entry = { price, d24h, time: normalizeClockTime(row.t, row.updated_at || null), source: "tgju" };
+    const updatedAtMs = parseTehranUpdatedAt(row.updated_at);
+    const entry = {
+      price,
+      d24h,
+      time: normalizeClockTime(row.t, row.updated_at || null),
+      source: "tgju",
+      ...(updatedAtMs !== null ? { updatedAtMs } : {}),
+    };
     if (row.name) out[String(row.name)] = entry;
     if (row.item_id) out[String(row.item_id)] = entry;
   }
   return out;
 }
 
+function chunkKeys(list, size = TGJU_BATCH_SIZE) {
+  const batches = [];
+  for (let i = 0; i < list.length; i += size) batches.push(list.slice(i, i + size));
+  return batches;
+}
+
 export async function fetchTgju({ skipIds = false } = {}) {
   const keys = [...new Set(PRICE_ITEMS.map((i) => i.sources.tgju).filter(Boolean))];
   const names = keys.filter((k) => !/^\d+$/.test(k));
   const ids = skipIds ? [] : keys.filter((k) => /^\d+$/.test(k));
+  const cacheBust = Date.now();
   const ask = async (list) => {
     if (!list.length) return [];
     const res = await fetchWithTimeout(
-      `https://api.tgju.org/v1/widget/tmp?keys=${encodeURIComponent(list.join(","))}`,
-      { headers: { "User-Agent": UA } },
+      `https://api.tgju.org/v1/widget/tmp?keys=${encodeURIComponent(list.join(","))}&_=${cacheBust}`,
+      { headers: { "User-Agent": UA, "Cache-Control": "no-cache", Pragma: "no-cache" } },
       TIMEOUT_MS
     ).catch(() => null);
     if (!res?.ok) {
@@ -52,8 +83,9 @@ export async function fetchTgju({ skipIds = false } = {}) {
     }
     return (await res.json().catch(() => null))?.response?.indicators || [];
   };
-  const [byName, byId] = await Promise.all([ask(names), ask(ids)]);
-  return parseTgju([...byName, ...byId]);
+  const batches = [...chunkKeys(names), ...chunkKeys(ids)];
+  const results = await Promise.all(batches.map(ask));
+  return parseTgju(results.flat());
 }
 
 const TGJU_HIST_ALIAS = { 131400: "energy-crude-oil" };
@@ -109,6 +141,8 @@ export function parseIsignal(data = {}) {
       const unique = String(x?.unique || "").toLowerCase();
       if (!unique) continue;
 
+      const updatedAtMs = parseIsigUpdatedAt(x.jDate, x.time);
+
       if (prefix === "crypto") {
         // Store both USD close (`crypto:<slug>`) and Toman price (`tether:<slug>` fallback if toomanPrice exists)
         const price = parseNum(x.close ?? x.price);
@@ -123,6 +157,7 @@ export function parseIsignal(data = {}) {
             d7d: parseNum(x.chg7d),
             time: normalizeClockTime(x.time),
             source: "isig",
+            ...(updatedAtMs !== null ? { updatedAtMs } : {}),
           };
         }
         const tmn = parseNum(x.toomanPrice ?? x.tooman ?? x.toman);
@@ -135,6 +170,7 @@ export function parseIsignal(data = {}) {
             d7d: parseNum(x.chg7d),
             time: normalizeClockTime(x.time),
             source: "isig",
+            ...(updatedAtMs !== null ? { updatedAtMs } : {}),
           };
         }
         continue;
@@ -148,6 +184,7 @@ export function parseIsignal(data = {}) {
             d24h: parseNum(x.percentChgTooman ?? x.percentChange ?? x.chg24h),
             time: normalizeClockTime(x.time),
             source: "isig",
+            ...(updatedAtMs !== null ? { updatedAtMs } : {}),
           };
         }
         continue;
@@ -161,6 +198,7 @@ export function parseIsignal(data = {}) {
         d24h: parseNum(x.percentChange ?? x.chg24h),
         time: normalizeClockTime(x.time),
         source: "isig",
+        ...(updatedAtMs !== null ? { updatedAtMs } : {}),
       };
     }
   }
@@ -194,7 +232,8 @@ export async function fetchIsig() {
 export function parseAlanchandLive(data = {}) {
   const out = {};
   const ts = parseNum(data?.ts);
-  const clock = ts && ts > 1e9 ? normalizeClockTime(null, ts * 1000) : "-";
+  const updatedAtMs = ts && ts > 1e9 ? ts * 1000 : null;
+  const clock = updatedAtMs !== null ? normalizeClockTime(null, updatedAtMs) : "-";
   const items = data?.items || {};
   for (const [k, x] of Object.entries(items)) {
     const price = parseNum(x?.n ?? x?.price ?? x?.sell);
@@ -204,6 +243,7 @@ export function parseAlanchandLive(data = {}) {
       d24h: parseNum(x?.p ?? x?.change_percent),
       source: "alch",
       time: clock,
+      ...(updatedAtMs !== null ? { updatedAtMs } : {}),
     };
   }
   return out;
