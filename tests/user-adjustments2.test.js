@@ -145,11 +145,11 @@ describe("user round-2 refinements: headerless /status with Vercel+CF bars, /usa
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usd", message_id: 2 });
     const usdHtml = tgCalls.at(-1).rich_message.html;
     expect(usdHtml).not.toContain("+2.5%");
-    expect(usdHtml).toContain("100,000 T");
+    expect(usdHtml).toContain("100,000 تومن");
     expect(usdHtml).toContain("07:01");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 3 });
-    expect(tgCalls.at(-1).rich_message.html).toContain("105,000 T");
+    expect(tgCalls.at(-1).rich_message.html).toContain("105,000 تومن");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price us", message_id: 4 });
     const tabHtml = tgCalls.at(-1).rich_message.html;

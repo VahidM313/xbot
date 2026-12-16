@@ -183,7 +183,7 @@ describe("consolidated commands, prices, /exc, and dashboard", () => {
     expect(statusHtml).toContain("Slave");
   });
 
-  test("/price sends table by default (no dashboard PNG), diff adds 1M/1Y + stock mcap delta, and uses T not TMN", async () => {
+  test("/price sends table by default (no dashboard PNG), diff adds 1M/1Y + stock mcap delta, and uses تومن in Persian (not TMN)", async () => {
     const env = makeEnv({ RENDER_URL: "https://xbot.vercel.app/api/card", RENDER_SECRET: "sec" });
     const { tgCalls, cardCalls } = fakeWorld();
 
@@ -194,7 +194,7 @@ describe("consolidated commands, prices, /exc, and dashboard", () => {
     expect(defaultHtml).not.toContain("1M");
     expect(defaultHtml).toContain("tgju");
     expect(defaultHtml).toContain("yh");
-    expect(defaultHtml).toContain(" T");
+    expect(defaultHtml).toContain(" تومن");
     expect(defaultHtml).not.toContain("TMN");
     expect(defaultHtml).not.toContain("(تومان)");
     expect(defaultHtml).toContain("یواس‌دی کوین");
@@ -203,7 +203,9 @@ describe("consolidated commands, prices, /exc, and dashboard", () => {
     const oneLineHtml = tgCalls.at(-1).body.rich_message.html;
     expect(oneLineHtml.split("</p>").filter((x) => x.trim())).toHaveLength(1);
     expect(oneLineHtml).toContain("دلار");
-    expect(oneLineHtml).toContain("100,000 T");
+    expect(oneLineHtml).toContain("100,000 تومن");
+    expect(oneLineHtml).not.toContain("(<code>tgju");
+    expect(oneLineHtml).toContain("· <code>tgju · 10:00</code>");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price stock diff", message_id: 3 });
     const stockDiffHtml = tgCalls.at(-1).body.rich_message.html;
@@ -220,10 +222,10 @@ describe("consolidated commands, prices, /exc, and dashboard", () => {
     expect(tgCalls.at(-1).body.rich_message.html).toContain("1.00 USDT");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/exc 100$", message_id: 2 });
-    expect(tgCalls.at(-1).body.rich_message.html).toContain("10,200,000 T");
+    expect(tgCalls.at(-1).body.rich_message.html).toContain("10,200,000 تومن");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/exc 100d", message_id: 3 });
-    expect(tgCalls.at(-1).body.rich_message.html).toContain("10,000,000 T");
+    expect(tgCalls.at(-1).body.rich_message.html).toContain("10,000,000 تومن");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/exc 10mt 18g", message_id: 4 });
     expect(tgCalls.at(-1).body.rich_message.html).toContain("2.00 g");

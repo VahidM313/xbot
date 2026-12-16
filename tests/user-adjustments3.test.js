@@ -92,7 +92,7 @@ describe("user round-3 adjustments", () => {
     await runPrices(env, Date.now());
     const html = sent.at(-1).rich_message.html;
     expect(html).toContain("<table");
-    expect(html).toContain("110,000 T");
+    expect(html).toContain("110,000 تومن");
     expect(html).not.toContain("tgju");
     expect(html).not.toContain("07:00");
   });
@@ -159,5 +159,46 @@ describe("user round-3 adjustments", () => {
     const res = await resolveX(parseXTarget("https://x.com/a/status/5"));
     expect(workCalls).toBe(0);
     expect(res?.post?.text).toBe("fast cf edge");
+  });
+
+  test("single-item price reply uses تومن in fa, removes parens with ·, isolates LTR units like pt, and keeps T in en", async () => {
+    const env = makeEnv();
+    const sent = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        sent.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+      }
+      if (u.includes("api.tgju.org/v1/widget/tmp")) {
+        return new Response(
+          JSON.stringify({
+            response: {
+              indicators: [
+                { name: "crypto-tether-irr", p: "2904310", t: "10:25:00" },
+                { name: "bourse", p: "2500000", t: "10:25:00" },
+              ],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 1 });
+    const faUsdt = sent.at(-1).rich_message.html;
+    expect(faUsdt).toBe("<p><b>تتر:</b> <code>290,431 تومن</code> \u200F· <code>tgju · 10:25</code></p>");
+    expect(faUsdt).not.toContain("(");
+    expect(faUsdt).not.toContain(")");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price tedpix", message_id: 2 });
+    const faPt = sent.at(-1).rich_message.html;
+    expect(faPt).toBe("<p><b>شاخص کل بورس:</b> <code>\u200E2,500,000 pt\u200E</code> \u200F· <code>tgju · 10:25</code></p>");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/cfg lang en", message_id: 3 });
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 4 });
+    const enUsdt = sent.at(-1).rich_message.html;
+    expect(enUsdt).toBe("<p><b>Tether:</b> <code>290,431 T</code> · <code>tgju · 10:25</code></p>");
   });
 });

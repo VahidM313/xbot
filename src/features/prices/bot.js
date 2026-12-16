@@ -275,9 +275,14 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
     if (!snap) {
       return sendMessageSpec(env, dest, replyTextSpec(["قیمت این مورد در حال حاضر موجود نیست."], { replyTo: message.message_id }));
     }
-    const name = lang === "fa" ? snap.fa : snap.en;
+    const rtl = lang === "fa";
+    const name = rtl ? snap.fa : snap.en;
+    const priceText = formatPriceCell(snap, lang);
+    const hasRtl = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(priceText);
+    const safePriceHtml = rtl && !hasRtl ? `\u200E${escapeHtml(priceText)}\u200E` : escapeHtml(priceText);
+    const sep = rtl ? " \u200F· " : " · ";
     const timePart = snap.time ? ` · ${snap.time}` : "";
-    const base = `<b>${escapeHtml(name)}:</b> <code>${escapeHtml(formatPriceCell(snap, lang))}</code> (<code>${escapeHtml(snap.source)}${escapeHtml(timePart)}</code>)`;
+    const base = `<b>${escapeHtml(name)}:</b> <code>${safePriceHtml}</code>${sep}<code>${escapeHtml(snap.source)}${escapeHtml(timePart)}</code>`;
     if (!showDiffs) {
       return sendMessageSpec(env, dest, replyTextSpec([base], { replyTo: message.message_id }));
     }
@@ -400,7 +405,7 @@ function tomanPerUnit(unitId, byId) {
 function formatExcOutput(unitId, val, lang = "fa") {
   const rtl = lang === "fa";
   const labels = {
-    toman: { label: rtl ? "تومان" : "Toman", suffix: " T", decimals: 0 },
+    toman: { label: rtl ? "تومان" : "Toman", suffix: rtl ? " تومن" : " T", decimals: 0 },
     usd: { label: rtl ? "دلار" : "USD", suffix: " $", decimals: 2 },
     eur: { label: rtl ? "یورو" : "EUR", suffix: " €", decimals: 2 },
     gbp: { label: rtl ? "پوند" : "GBP", suffix: " £", decimals: 2 },

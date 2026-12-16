@@ -35,8 +35,8 @@ export function formatExactNumber(n, { decimals } = {}) {
   });
 }
 
-export function unitSuffix(unit) {
-  if (unit === "toman") return " T";
+export function unitSuffix(unit, lang = "en") {
+  if (unit === "toman") return lang === "fa" ? " تومن" : " T";
   if (unit === "usd") return " $";
   if (unit === "pt") return " pt";
   return "";
@@ -175,7 +175,9 @@ export function formatTargetAlertNotification(events, _nowMs, { lang = "fa" } = 
     const icon = ev.dir === "above" ? "🔺" : "🔻";
     const name = `${icon} <b>${escapeHtml(rtl ? ev.fa : ev.en)}</b>`;
     const val = escapeHtml(formatPriceCell(ev.snap, lang));
-    const goal = `${ev.dir === "above" ? "≥" : "≤"} ${formatExactNumber(ev.target)}${unitSuffix(ev.snap?.unit, lang)}`;
+    const suffix = unitSuffix(ev.snap?.unit, lang);
+    const numGoal = `${ev.dir === "above" ? "≥" : "≤"} ${formatExactNumber(ev.target)}`;
+    const goal = rtl && ev.snap?.unit === "toman" ? `\u200E${numGoal}\u200E${suffix}` : `${numGoal}${suffix}`;
     return [name, val, escapeHtml(goal)];
   });
   return tableSpec({ title: "", headers, rows, rtl });
