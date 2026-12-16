@@ -112,7 +112,7 @@ describe("tgju silver oz, separate step vs target alert tables, and tracking fix
     expect(out.silver_999.price).toBe(437800);
   });
 
-  test("step alerts render old 5-column table (هشدار قیمت, قیمت, تغییر, درصد, قیمت قبلی) and target alerts render in a separate table", async () => {
+  test("step alerts render 6-column table with مدت and target alerts render in a separate table with مدت", async () => {
     const stepSpec = formatAlertNotification(
       [
         {
@@ -121,14 +121,33 @@ describe("tgju silver oz, separate step vs target alert tables, and tracking fix
           fa: "دلار آمریکا",
           en: "US Dollar",
           prevPrice: 100000,
+          elapsedMs: 90 * 60 * 1000,
           snap: { price: 105000, unit: "toman" },
         },
       ],
       Date.now(),
       { lang: "fa" }
     );
-    expect(stepSpec.sections[0].headers).toEqual(["هشدار قیمت", "قیمت", "تغییر", "درصد", "قیمت قبلی"]);
-    expect(stepSpec.sections[0].rows[0]).toEqual(["<b>دلار آمریکا</b>", "105,000T", "+5,000T", "+5.00%", "100,000T"]);
+    expect(stepSpec.sections[0].headers).toEqual(["هشدار قیمت", "قیمت", "تغییر", "درصد", "قیمت قبلی", "مدت"]);
+    expect(stepSpec.sections[0].rows[0]).toEqual(["<b>دلار آمریکا</b>", "105,000T", "+5,000T", "+5.00%", "100,000T", "0d:1h:30m"]);
+
+    const stepSpecEn = formatAlertNotification(
+      [
+        {
+          kind: "step",
+          dir: "above",
+          fa: "دلار آمریکا",
+          en: "US Dollar",
+          prevPrice: 100000,
+          elapsedMs: (2 * 1440 + 3 * 60 + 5) * 60_000,
+          snap: { price: 105000, unit: "toman" },
+        },
+      ],
+      Date.now(),
+      { lang: "en" }
+    );
+    expect(stepSpecEn.sections[0].headers).toEqual(["Price alert", "Price", "Change", "%", "Before", "Duration"]);
+    expect(stepSpecEn.sections[0].rows[0]).toEqual(["<b>US Dollar</b>", "105,000T", "+5,000T", "+5.00%", "100,000T", "2d:3h:5m"]);
 
     const targetSpec = formatTargetAlertNotification(
       [
@@ -137,15 +156,34 @@ describe("tgju silver oz, separate step vs target alert tables, and tracking fix
           target: 105000,
           fa: "دلار آمریکا",
           en: "US Dollar",
+          elapsedMs: 15 * 60 * 1000,
           snap: { price: 110000, unit: "toman" },
         },
       ],
       Date.now(),
       { lang: "fa" }
     );
-    expect(targetSpec.sections[0].headers).toEqual(["هشدار هدف", "قیمت", "هدف"]);
+    expect(targetSpec.sections[0].headers).toEqual(["هشدار هدف", "قیمت", "هدف", "مدت"]);
+    expect(targetSpec.sections[0].rows[0]).toEqual(["🔺 <b>دلار آمریکا</b>", "110,000T", "≥ 105,000T", "0d:0h:15m"]);
 
-    // Mixed triggers in runPrices send two separate tables
+    const targetSpecEn = formatTargetAlertNotification(
+      [
+        {
+          dir: "above",
+          target: 105000,
+          fa: "دلار آمریکا",
+          en: "US Dollar",
+          elapsedMs: 15 * 60 * 1000,
+          snap: { price: 110000, unit: "toman" },
+        },
+      ],
+      Date.now(),
+      { lang: "en" }
+    );
+    expect(targetSpecEn.sections[0].headers).toEqual(["Target alert", "Price", "Target", "Duration"]);
+    expect(targetSpecEn.sections[0].rows[0]).toEqual(["🔺 <b>US Dollar</b>", "110,000T", "≥ 105,000T", "0d:0h:15m"]);
+
+    // Mixed triggers in runPrices send two separate tables and enforce 15m cooldown + elapsed duration
     const env = makeEnv();
     const sent = [];
     let usdPrice = "1000000"; // 100,000 T
@@ -164,7 +202,7 @@ describe("tgju silver oz, separate step vs target alert tables, and tracking fix
     const msg = { chat: { id: 10, type: "private" }, from: { id: 999 }, message_id: 1 };
     await handleAlertCommand(env, msg, ["add", "usd", "2%"]);
     await handleAlertCommand(env, msg, ["add", "usd", ">", "105000"]);
-    await runPrices(env, 1000); // anchors step at 100,000 T
+    await runPrices(env, 1000); // anchors step at 100,000 T & starts target timer
     sent.length = 0;
 
     usdPrice = "1060000"; // 106,000 T -> triggers BOTH step (+6%) and target (>105,000)
@@ -172,7 +210,22 @@ describe("tgju silver oz, separate step vs target alert tables, and tracking fix
     expect(sent.length).toBe(2);
     expect(sent[0].rich_message.html).toContain("قیمت قبلی");
     expect(sent[0].rich_message.html).toContain("100,000T");
+    expect(sent[0].rich_message.html).toContain("0d:5h:0m");
     expect(sent[1].rich_message.html).toContain("هشدار هدف");
+    expect(sent[1].rich_message.html).toContain("0d:5h:0m");
+
+    // Within 15m cooldown (+10m): neither alert fires even with another +3% move
+    sent.length = 0;
+    usdPrice = "1100000"; // 110,000 T (+3.77% from 106,000 T)
+    await runPrices(env, 5 * 3600 * 1000 + 10 * 60 * 1000);
+    expect(sent.length).toBe(0);
+
+    // After 15m cooldown (+15m): both alerts fire again and show 0d:0h:15m duration
+    await runPrices(env, 5 * 3600 * 1000 + 15 * 60 * 1000);
+    expect(sent.length).toBe(2);
+    expect(sent[0].rich_message.html).toContain("106,000T");
+    expect(sent[0].rich_message.html).toContain("0d:0h:15m");
+    expect(sent[1].rich_message.html).toContain("0d:0h:15m");
   });
 
   test("tracking: activityTier stays responsive (<= 30m), invalid legacy string tiers don't cause NaN skip, and fetchOwnPosts falls back to syndication", async () => {

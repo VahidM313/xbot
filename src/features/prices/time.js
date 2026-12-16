@@ -2,7 +2,7 @@ export const TEHRAN_OFFSET_MS = 210 * 60 * 1000;
 export const DAYS_PER_WEEK = 7;
 export const DAYS_PER_MONTH = 30;
 export const DAYS_PER_YEAR = 365;
-export const ALERT_COOLDOWN_MS = 3 * 60 * 60 * 1000;
+export const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
 
 export const PRICE_DIFF_STEPS = [
   { key: "d1h", label: "1h" },

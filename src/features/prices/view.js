@@ -191,9 +191,18 @@ export function buildPriceDashboardPayload(snaps, nowMs, { lang = "en", theme = 
   };
 }
 
+export function formatAlertDuration(elapsedMs) {
+  if (!validNumber(elapsedMs) || elapsedMs < 0) return "-";
+  const totalMin = Math.round(elapsedMs / 60_000);
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  return `${days}d:${hours}h:${mins}m`;
+}
+
 export function formatAlertNotification(events, _nowMs, { lang = "fa" } = {}) {
   const rtl = lang === "fa";
-  const headers = rtl ? ["هشدار قیمت", "قیمت", "تغییر", "درصد", "قیمت قبلی"] : ["Price alert", "Price", "Change", "%", "Before"];
+  const headers = rtl ? ["هشدار قیمت", "قیمت", "تغییر", "درصد", "قیمت قبلی", "مدت"] : ["Price alert", "Price", "Change", "%", "Before", "Duration"];
   const rows = events.map((ev) => {
     const name = `<b>${escapeHtml(rtl ? ev.fa : ev.en)}</b>`;
     const price = ev.snap?.price;
@@ -207,20 +216,22 @@ export function formatAlertNotification(events, _nowMs, { lang = "fa" } = {}) {
         : `${diff < 0 ? "-" : "+"}${formatExactNumber(Math.abs(diff))}${suffix}`;
     const pctStr = `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
     const prevStr = `${formatExactNumber(prev)}${suffix}`;
-    return [name, escapeHtml(formatPriceCell(ev.snap, lang)), escapeHtml(diffStr), escapeHtml(pctStr), escapeHtml(prevStr)];
+    const durStr = formatAlertDuration(ev.elapsedMs);
+    return [name, escapeHtml(formatPriceCell(ev.snap, lang)), escapeHtml(diffStr), escapeHtml(pctStr), escapeHtml(prevStr), escapeHtml(durStr)];
   });
   return tableSpec({ title: "", headers, rows, rtl });
 }
 
 export function formatTargetAlertNotification(events, _nowMs, { lang = "fa" } = {}) {
   const rtl = lang === "fa";
-  const headers = rtl ? ["هشدار هدف", "قیمت", "هدف"] : ["Target alert", "Price", "Target"];
+  const headers = rtl ? ["هشدار هدف", "قیمت", "هدف", "مدت"] : ["Target alert", "Price", "Target", "Duration"];
   const rows = events.map((ev) => {
     const icon = ev.dir === "above" ? "🔺" : "🔻";
     const name = `${icon} <b>${escapeHtml(rtl ? ev.fa : ev.en)}</b>`;
     const val = escapeHtml(formatPriceCell(ev.snap, lang));
     const goal = `${ev.dir === "above" ? "≥" : "≤"} ${formatExactNumber(ev.target)}${unitSuffix(ev.snap?.unit, lang)}`;
-    return [name, val, escapeHtml(goal)];
+    const durStr = formatAlertDuration(ev.elapsedMs);
+    return [name, val, escapeHtml(goal), escapeHtml(durStr)];
   });
   return tableSpec({ title: "", headers, rows, rtl });
 }

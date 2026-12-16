@@ -679,6 +679,7 @@ export async function handleAlertCommand(env, message, args = []) {
           )
         );
       }
+      const now = validNumber(message?.date) ? message.date * 1000 : Date.now();
       const alert = {
         id: `${item.id}_${Date.now().toString(36).slice(-4)}`,
         chatId,
@@ -687,6 +688,8 @@ export async function handleAlertCommand(env, message, args = []) {
         stepKind: parsed.stepKind,
         stepVal: parsed.stepVal,
         anchor: null,
+        anchorAt: 0,
+        createdAt: now,
         lastFiredAt: 0,
       };
       const nextAlerts = [...(cfg.alerts || []), alert];
@@ -706,12 +709,14 @@ export async function handleAlertCommand(env, message, args = []) {
       return sendMessageSpec(env, dest, replyTextSpec(["Usage: <code>/alert add usd &gt; 105000</code>"], { replyTo: message.message_id }));
     }
     const dir = op === ">" || op === "above" ? "above" : "below";
+    const now = validNumber(message?.date) ? message.date * 1000 : Date.now();
     const alert = {
       id: `${item.id}_${Date.now().toString(36).slice(-4)}`,
       chatId,
       itemId: item.id,
       dir,
       target,
+      createdAt: now,
       lastFiredAt: 0,
     };
     const nextAlerts = [...(cfg.alerts || []), alert];
@@ -754,10 +759,20 @@ export async function handleAlertCommand(env, message, args = []) {
   return sendMessageSpec(env, dest, replyTextSpec(lines, { replyTo: message.message_id }));
 }
 
+function pickAlertStartMs(a, nowMs) {
+  const candidates = a.kind === "step"
+    ? [a.anchorAt, a.lastFiredAt, a.createdAt]
+    : [a.lastFiredAt, a.startedAt, a.createdAt];
+  for (const ts of candidates) {
+    if (validNumber(ts) && ts > 0 && ts <= nowMs) return ts;
+  }
+  return null;
+}
+
 function evaluateAlert(a, snap, nowMs, eventsByChat) {
   if (!snap) return a;
   if (a.kind === "step") {
-    if (!validNumber(a.anchor)) return { ...a, anchor: snap.price };
+    if (!validNumber(a.anchor)) return { ...a, anchor: snap.price, anchorAt: nowMs };
     const mcapRef = ITEM_BY_ID.get(a.itemId)?.mcapRef || snap.mcapRef;
     const mcapDelta =
       a.stepKind === "mcap" && validNumber(mcapRef) && a.anchor > 0
@@ -771,16 +786,25 @@ function evaluateAlert(a, snap, nowMs, eventsByChat) {
           : Math.abs(snap.price - a.anchor);
     if (diff < a.stepVal || nowMs - (a.lastFiredAt || 0) < ALERT_COOLDOWN_MS) return a;
     const dir = snap.price >= a.anchor ? "above" : "below";
+    const startMs = pickAlertStartMs(a, nowMs);
+    const elapsedMs = validNumber(startMs) ? Math.max(0, nowMs - startMs) : null;
     if (!eventsByChat.has(a.chatId)) eventsByChat.set(a.chatId, []);
-    eventsByChat.get(a.chatId).push({ ...a, dir, prevPrice: a.anchor, target: snap.price, mcapDelta, fa: snap.fa, en: snap.en, snap });
-    return { ...a, anchor: snap.price, lastFiredAt: nowMs };
+    eventsByChat.get(a.chatId).push({ ...a, dir, prevPrice: a.anchor, target: snap.price, mcapDelta, elapsedMs, fa: snap.fa, en: snap.en, snap });
+    return { ...a, anchor: snap.price, anchorAt: nowMs, lastFiredAt: nowMs };
   }
 
-  if (nowMs - (a.lastFiredAt || 0) < ALERT_COOLDOWN_MS) return a;
+  const needsStart = !validNumber(a.startedAt) && (!validNumber(a.createdAt) || a.createdAt <= 0 || a.createdAt > nowMs);
+  if (nowMs - (a.lastFiredAt || 0) < ALERT_COOLDOWN_MS) {
+    return needsStart ? { ...a, startedAt: nowMs } : a;
+  }
   const hit = a.dir === "above" ? snap.price >= a.target : snap.price <= a.target;
-  if (!hit) return a;
+  if (!hit) {
+    return needsStart ? { ...a, startedAt: nowMs } : a;
+  }
+  const startMs = pickAlertStartMs(a, nowMs);
+  const elapsedMs = validNumber(startMs) ? Math.max(0, nowMs - startMs) : null;
   if (!eventsByChat.has(a.chatId)) eventsByChat.set(a.chatId, []);
-  eventsByChat.get(a.chatId).push({ ...a, fa: snap.fa, en: snap.en, snap });
+  eventsByChat.get(a.chatId).push({ ...a, elapsedMs, fa: snap.fa, en: snap.en, snap });
   return { ...a, lastFiredAt: nowMs };
 }
 
