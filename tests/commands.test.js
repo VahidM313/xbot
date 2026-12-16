@@ -194,7 +194,7 @@ describe("consolidated commands, prices, /exc, and dashboard", () => {
     expect(defaultHtml).not.toContain("1M");
     expect(defaultHtml).toContain("tgju");
     expect(defaultHtml).toContain("yh");
-    expect(defaultHtml).toContain(" T");
+    expect(defaultHtml).toContain("T");
     expect(defaultHtml).not.toContain("TMN");
     expect(defaultHtml).not.toContain("(تومان)");
     expect(defaultHtml).toContain("یواس‌دی کوین");

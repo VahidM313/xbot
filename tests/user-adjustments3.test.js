@@ -92,7 +92,7 @@ describe("user round-3 adjustments", () => {
     await runPrices(env, Date.now());
     const html = sent.at(-1).rich_message.html;
     expect(html).toContain("<table");
-    expect(html).toContain("110,000 T");
+    expect(html).toContain("110,000T");
     expect(html).not.toContain("tgju");
     expect(html).not.toContain("07:00");
   });
@@ -211,33 +211,33 @@ describe("user round-3 adjustments", () => {
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 1 });
     const faUsdt = sent.at(-1).rich_message.html;
-    expect(faUsdt).toBe("<p><b>تتر:</b> <code>290,431 تومان \u200F· \u200E172 B$\u200E</code> \u200F· <code>tgju · 10:25</code></p>");
+    expect(faUsdt).toBe("<p><b>تتر:</b> <code>290,431 تومان \u200F· \u200E172B$\u200E</code> \u200F· <code>tgju · 10:25</code></p>");
     expect(faUsdt).not.toContain("(");
     expect(faUsdt).not.toContain(")");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price btc", message_id: 2 });
-    expect(sent.at(-1).rich_message.html).toBe("<p><b>بیت‌کوین:</b> <code>\u200E44,469 $ · 895 B$\u200E</code> \u200F· <code>isig · 10:25</code></p>");
+    expect(sent.at(-1).rich_message.html).toBe("<p><b>بیت‌کوین:</b> <code>\u200E44,469$ · 895B$\u200E</code> \u200F· <code>isig · 10:25</code></p>");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price oz", message_id: 3 });
-    expect(sent.at(-1).rich_message.html).toContain("3,670 $ · 25,518 B$");
+    expect(sent.at(-1).rich_message.html).toContain("3,670$ · 25,518B$");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price silver_oz", message_id: 4 });
-    expect(sent.at(-1).rich_message.html).toContain("42.14 $ · 2,372 B$");
+    expect(sent.at(-1).rich_message.html).toContain("42.14$ · 2,372B$");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price spx", message_id: 5 });
-    expect(sent.at(-1).rich_message.html).toContain("6,893 pt · 50,000 B$");
+    expect(sent.at(-1).rich_message.html).toContain("6,893pt · 50,000B$");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price بورس تهران", message_id: 6 });
     expect(sent.at(-1).rich_message.html).toBe(
-      "<p><b>بورس تهران:</b> <code>\u200E2,500,000 pt\u200E \u200F· 100,000 B تومان</code> \u200F· <code>tgju · 10:25</code></p>"
+      "<p><b>بورس تهران:</b> <code>\u200E2,500,000pt\u200E \u200F· 100,000B تومان</code> \u200F· <code>tgju · 10:25</code></p>"
     );
 
     // General crypto table omits market cap
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price crypto diff", message_id: 7 });
     const cryptoTable = sent.at(-1).rich_message.html;
-    expect(cryptoTable).toContain("44,469 $");
-    expect(cryptoTable).not.toContain("895 B$");
-    expect(cryptoTable).not.toContain("172 B$");
+    expect(cryptoTable).toContain("44,469$");
+    expect(cryptoTable).not.toContain("895B$");
+    expect(cryptoTable).not.toContain("172B$");
     expect(cryptoTable).toContain("+1.5% ·");
     expect(cryptoTable).not.toContain("(");
 
@@ -248,13 +248,13 @@ describe("user round-3 adjustments", () => {
     expect(stockTable).toContain("ارزش بازار");
     expect(stockTable).not.toContain("قیمت");
     expect(stockTable).toContain("بورس تهران");
-    expect(stockTable).toContain("100,000 BT");
-    expect(stockTable).toContain("50,000 B$");
+    expect(stockTable).toContain("100,000BT");
+    expect(stockTable).toContain("50,000B$");
     expect(stockTable).not.toContain("تومان");
     expect(stockTable).not.toContain("(");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/cfg lang en", message_id: 9 });
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 10 });
-    expect(sent.at(-1).rich_message.html).toBe("<p><b>Tether:</b> <code>290,431 T · 172 B$</code> · <code>tgju · 10:25</code></p>");
+    expect(sent.at(-1).rich_message.html).toBe("<p><b>Tether:</b> <code>290,431T · 172B$</code> · <code>tgju · 10:25</code></p>");
   });
 });

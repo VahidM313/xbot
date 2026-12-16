@@ -425,10 +425,10 @@ function tomanPerUnit(unitId, byId) {
 function formatExcOutput(unitId, val, lang = "fa", { tomanWord = false } = {}) {
   const rtl = lang === "fa";
   const labels = {
-    toman: { label: rtl ? "تومان" : "Toman", suffix: tomanWord && rtl ? " تومان" : " T", decimals: 0 },
-    usd: { label: rtl ? "دلار" : "USD", suffix: " $", decimals: 2 },
-    eur: { label: rtl ? "یورو" : "EUR", suffix: " €", decimals: 2 },
-    gbp: { label: rtl ? "پوند" : "GBP", suffix: " £", decimals: 2 },
+    toman: { label: rtl ? "تومان" : "Toman", suffix: tomanWord && rtl ? " تومان" : "T", decimals: 0 },
+    usd: { label: rtl ? "دلار" : "USD", suffix: "$", decimals: 2 },
+    eur: { label: rtl ? "یورو" : "EUR", suffix: "€", decimals: 2 },
+    gbp: { label: rtl ? "پوند" : "GBP", suffix: "£", decimals: 2 },
     cny: { label: rtl ? "یوان" : "CNY", suffix: " CNY", decimals: 2 },
     usdt: { label: rtl ? "تتر" : "USDT", suffix: " USDT", decimals: 2 },
     usdc: { label: rtl ? "یواس‌دی کوین" : "USDC", suffix: " USDC", decimals: 2 },

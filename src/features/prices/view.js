@@ -34,9 +34,9 @@ export function formatCompactWithUnit(n, unit, lang = "en", { tomanWord = false 
   if (!parts) return "-";
   const { num, mag } = parts;
   if (!mag) return `${num}${unitSuffix(unit, lang, { tomanWord })}`;
-  if (unit === "toman" && tomanWord && lang === "fa") return `${num} ${mag} تومان`;
+  if (unit === "toman" && tomanWord && lang === "fa") return `${num}${mag} تومان`;
   const sym = unitSuffix(unit, lang, { tomanWord }).trim();
-  return sym ? `${num} ${mag}${sym}` : `${num}${mag}`;
+  return `${num}${mag}${sym}`;
 }
 
 export function formatExactNumber(n, { decimals } = {}) {
@@ -51,9 +51,9 @@ export function formatExactNumber(n, { decimals } = {}) {
 const RTL_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
 export function unitSuffix(unit, lang = "en", { tomanWord = false } = {}) {
-  if (unit === "toman") return tomanWord && lang === "fa" ? " تومان" : " T";
-  if (unit === "usd") return " $";
-  if (unit === "pt") return " pt";
+  if (unit === "toman") return tomanWord && lang === "fa" ? " تومان" : "T";
+  if (unit === "usd") return "$";
+  if (unit === "pt") return "pt";
   return "";
 }
 

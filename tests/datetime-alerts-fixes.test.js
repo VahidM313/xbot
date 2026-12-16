@@ -128,7 +128,7 @@ describe("tgju silver oz, separate step vs target alert tables, and tracking fix
       { lang: "fa" }
     );
     expect(stepSpec.sections[0].headers).toEqual(["هشدار قیمت", "قیمت", "تغییر", "درصد", "قیمت قبلی"]);
-    expect(stepSpec.sections[0].rows[0]).toEqual(["<b>دلار آمریکا</b>", "105,000 T", "+5,000 T", "+5.00%", "100,000 T"]);
+    expect(stepSpec.sections[0].rows[0]).toEqual(["<b>دلار آمریکا</b>", "105,000T", "+5,000T", "+5.00%", "100,000T"]);
 
     const targetSpec = formatTargetAlertNotification(
       [
@@ -171,7 +171,7 @@ describe("tgju silver oz, separate step vs target alert tables, and tracking fix
     await runPrices(env, 5 * 3600 * 1000);
     expect(sent.length).toBe(2);
     expect(sent[0].rich_message.html).toContain("قیمت قبلی");
-    expect(sent[0].rich_message.html).toContain("100,000 T");
+    expect(sent[0].rich_message.html).toContain("100,000T");
     expect(sent[1].rich_message.html).toContain("هشدار هدف");
   });
 
@@ -386,19 +386,19 @@ describe("/date, /cvt, /cvtt, /cvdt, /cvdti, negative-top /time sorting, and leg
 
     const msg = { chat: { id: 10, type: "private" }, from: { id: 999 }, message_id: 1 };
     await handleAlertCommand(env, msg, ["add", "spx", "500B"]);
-    expect(sent.at(-1).rich_message?.html || sent.at(-1).text).toContain("500 B$");
+    expect(sent.at(-1).rich_message?.html || sent.at(-1).text).toContain("500B$");
 
     await runPrices(env, 1000); // anchors S&P 500 at 7000 pt ($50T cap)
     sent.length = 0;
 
-    // 1% drop = -500B $ loss -> 6930 pt should trigger notification with -500 B$
+    // 1% drop = -500B $ loss -> 6930 pt should trigger notification with -500B$
     spxClose = 6930;
     await runPrices(env, 5 * 3600 * 1000);
     expect(sent.length).toBe(1);
     const html = sent[0].rich_message.html;
-    expect(html).toContain("-500 B$");
+    expect(html).toContain("-500B$");
     expect(html).toContain("-1.00%");
-    expect(html).toContain("7,000 pt");
+    expect(html).toContain("7,000pt");
   });
 
   test("/del deletes target messages silently without sending a confirmation message", async () => {
