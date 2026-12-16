@@ -183,6 +183,104 @@ describe("tgju silver oz, separate step vs target alert tables, and tracking fix
     expect(targetSpecEn.sections[0].headers).toEqual(["Target alert", "Price", "Target", "Duration"]);
     expect(targetSpecEn.sections[0].rows[0]).toEqual(["🔺 <b>US Dollar</b>", "110,000T", "≥ 105,000T", "0d:0h:15m"]);
 
+    // Stock index alerts use شاخص / Index headers instead of قیمت / Price, and mixed batches split into separate tables
+    const stockStepFa = formatAlertNotification(
+      [
+        {
+          kind: "step",
+          itemId: "spx",
+          fa: "شاخص S&P 500",
+          en: "S&P 500",
+          prevPrice: 6895,
+          elapsedMs: (2 * 60 + 34) * 60_000,
+          snap: { cat: "stock", price: 6983, unit: "pt" },
+        },
+      ],
+      Date.now(),
+      { lang: "fa" }
+    );
+    expect(stockStepFa.sections).toHaveLength(1);
+    expect(stockStepFa.sections[0].headers).toEqual(["هشدار شاخص", "شاخص", "تغییر", "درصد", "شاخص قبلی", "مدت"]);
+
+    const stockStepEn = formatAlertNotification(
+      [
+        {
+          kind: "step",
+          itemId: "spx",
+          fa: "شاخص S&P 500",
+          en: "S&P 500",
+          prevPrice: 6895,
+          elapsedMs: (2 * 60 + 34) * 60_000,
+          snap: { cat: "stock", price: 6983, unit: "pt" },
+        },
+      ],
+      Date.now(),
+      { lang: "en" }
+    );
+    expect(stockStepEn.sections[0].headers).toEqual(["Index alert", "Index", "Change", "%", "Before", "Duration"]);
+
+    const mixedStepFa = formatAlertNotification(
+      [
+        {
+          kind: "step",
+          itemId: "usd",
+          fa: "دلار آمریکا",
+          en: "US Dollar",
+          prevPrice: 100000,
+          elapsedMs: 60_000,
+          snap: { cat: "us", price: 105000, unit: "toman" },
+        },
+        {
+          kind: "step",
+          itemId: "spx",
+          fa: "شاخص S&P 500",
+          en: "S&P 500",
+          prevPrice: 6895,
+          elapsedMs: 60_000,
+          snap: { cat: "stock", price: 6983, unit: "pt" },
+        },
+      ],
+      Date.now(),
+      { lang: "fa" }
+    );
+    expect(mixedStepFa.sections).toHaveLength(2);
+    expect(mixedStepFa.sections[0].headers).toEqual(["هشدار قیمت", "قیمت", "تغییر", "درصد", "قیمت قبلی", "مدت"]);
+    expect(mixedStepFa.sections[1].headers).toEqual(["هشدار شاخص", "شاخص", "تغییر", "درصد", "شاخص قبلی", "مدت"]);
+
+    const stockTargetFa = formatTargetAlertNotification(
+      [
+        {
+          dir: "above",
+          target: 7000,
+          itemId: "spx",
+          fa: "شاخص S&P 500",
+          en: "S&P 500",
+          elapsedMs: 15 * 60 * 1000,
+          snap: { cat: "stock", price: 7010, unit: "pt" },
+        },
+      ],
+      Date.now(),
+      { lang: "fa" }
+    );
+    expect(stockTargetFa.sections[0].headers).toEqual(["هشدار هدف", "شاخص", "هدف", "مدت"]);
+
+    const stockTargetEn = formatTargetAlertNotification(
+      [
+        {
+          dir: "above",
+          target: 7000,
+          itemId: "spx",
+          fa: "شاخص S&P 500",
+          en: "S&P 500",
+          elapsedMs: 15 * 60 * 1000,
+          snap: { cat: "stock", price: 7010, unit: "pt" },
+        },
+      ],
+      Date.now(),
+      { lang: "en" }
+    );
+    expect(stockTargetEn.sections[0].headers).toEqual(["Target alert", "Index", "Target", "Duration"]);
+
     // Mixed triggers in runPrices send two separate tables and enforce 15m cooldown + elapsed duration
     const env = makeEnv();
     const sent = [];
@@ -452,6 +550,9 @@ describe("/date, /cvt, /cvtt, /cvdt, /cvdti, negative-top /time sorting, and leg
     expect(html).toContain("-500B$");
     expect(html).toContain("-1.00%");
     expect(html).toContain("7,000pt");
+    expect(html).toContain("هشدار شاخص");
+    expect(html).toContain("شاخص قبلی");
+    expect(html).not.toContain("قیمت");
   });
 
   test("/del deletes target messages silently without sending a confirmation message", async () => {

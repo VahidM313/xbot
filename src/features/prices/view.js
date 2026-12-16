@@ -1,6 +1,6 @@
 import { escapeHtml } from "../../util.js";
-import { replyTextSpec, tableSpec } from "../../platforms/telegram/message.js";
-import { CATEGORY_BY_ID, PRICE_CATEGORIES, SOURCES } from "./catalog.js";
+import { makeMessageSpec, replyTextSpec, tableSpec } from "../../platforms/telegram/message.js";
+import { CATEGORY_BY_ID, ITEM_BY_ID, PRICE_CATEGORIES, SOURCES } from "./catalog.js";
 import { PRICE_DIFF_STEPS, deltaFromPct, tehranStamp, validNumber } from "./time.js";
 
 function formatCompactParts(n) {
@@ -200,10 +200,32 @@ export function formatAlertDuration(elapsedMs) {
   return `${days}d:${hours}h:${mins}m`;
 }
 
+function isStockEvent(ev) {
+  return ev?.snap?.cat === "stock" || ev?.snap?.unit === "pt" || ITEM_BY_ID.get(ev?.itemId)?.cat === "stock";
+}
+
+function buildAlertTablesSpec(events, rtl, getHeaders, mapRow) {
+  const priceEvents = events.filter((ev) => !isStockEvent(ev));
+  const stockEvents = events.filter((ev) => isStockEvent(ev));
+  const groups = [];
+  if (priceEvents.length > 0) groups.push({ isStock: false, list: priceEvents });
+  if (stockEvents.length > 0) groups.push({ isStock: true, list: stockEvents });
+  const sections = groups.map(({ isStock, list }) => ({
+    type: "table",
+    headers: getHeaders(isStock, rtl),
+    rows: list.map(mapRow),
+    rtl,
+  }));
+  return makeMessageSpec({ sections });
+}
+
 export function formatAlertNotification(events, _nowMs, { lang = "fa" } = {}) {
   const rtl = lang === "fa";
-  const headers = rtl ? ["هشدار قیمت", "قیمت", "تغییر", "درصد", "قیمت قبلی", "مدت"] : ["Price alert", "Price", "Change", "%", "Before", "Duration"];
-  const rows = events.map((ev) => {
+  const getHeaders = (isStock, isRtl) =>
+    isStock
+      ? (isRtl ? ["هشدار شاخص", "شاخص", "تغییر", "درصد", "شاخص قبلی", "مدت"] : ["Index alert", "Index", "Change", "%", "Before", "Duration"])
+      : (isRtl ? ["هشدار قیمت", "قیمت", "تغییر", "درصد", "قیمت قبلی", "مدت"] : ["Price alert", "Price", "Change", "%", "Before", "Duration"]);
+  return buildAlertTablesSpec(events, rtl, getHeaders, (ev) => {
     const name = `<b>${escapeHtml(rtl ? ev.fa : ev.en)}</b>`;
     const price = ev.snap?.price;
     const prev = validNumber(ev.prevPrice) ? ev.prevPrice : price;
@@ -219,13 +241,15 @@ export function formatAlertNotification(events, _nowMs, { lang = "fa" } = {}) {
     const durStr = formatAlertDuration(ev.elapsedMs);
     return [name, escapeHtml(formatPriceCell(ev.snap, lang)), escapeHtml(diffStr), escapeHtml(pctStr), escapeHtml(prevStr), escapeHtml(durStr)];
   });
-  return tableSpec({ title: "", headers, rows, rtl });
 }
 
 export function formatTargetAlertNotification(events, _nowMs, { lang = "fa" } = {}) {
   const rtl = lang === "fa";
-  const headers = rtl ? ["هشدار هدف", "قیمت", "هدف", "مدت"] : ["Target alert", "Price", "Target", "Duration"];
-  const rows = events.map((ev) => {
+  const getHeaders = (isStock, isRtl) =>
+    isStock
+      ? (isRtl ? ["هشدار هدف", "شاخص", "هدف", "مدت"] : ["Target alert", "Index", "Target", "Duration"])
+      : (isRtl ? ["هشدار هدف", "قیمت", "هدف", "مدت"] : ["Target alert", "Price", "Target", "Duration"]);
+  return buildAlertTablesSpec(events, rtl, getHeaders, (ev) => {
     const icon = ev.dir === "above" ? "🔺" : "🔻";
     const name = `${icon} <b>${escapeHtml(rtl ? ev.fa : ev.en)}</b>`;
     const val = escapeHtml(formatPriceCell(ev.snap, lang));
@@ -233,5 +257,4 @@ export function formatTargetAlertNotification(events, _nowMs, { lang = "fa" } = 
     const durStr = formatAlertDuration(ev.elapsedMs);
     return [name, val, escapeHtml(goal), escapeHtml(durStr)];
   });
-  return tableSpec({ title: "", headers, rows, rtl });
 }

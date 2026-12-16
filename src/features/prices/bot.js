@@ -289,7 +289,7 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
       dest,
       tableSpec({
         title: "",
-        headers: ["منبع", "قیمت", "24h", "زمان"],
+        headers: lang === "fa" ? ["منبع", snap.cat === "stock" ? "شاخص" : "قیمت", "24h", "زمان"] : ["Src", snap.cat === "stock" ? "Index" : "Price", "24h", "Time"],
         rows,
         rtl: lang === "fa",
         replyTo: message.message_id,
@@ -300,7 +300,7 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
   if (itemArg && !isTab && !catArg) {
     const snap = snaps.find((s) => s.id === itemArg.id);
     if (!snap) {
-      return sendMessageSpec(env, dest, replyTextSpec(["قیمت این مورد در حال حاضر موجود نیست."], { replyTo: message.message_id }));
+      return sendMessageSpec(env, dest, replyTextSpec([itemArg.cat === "stock" ? "شاخص این مورد در حال حاضر موجود نیست." : "قیمت این مورد در حال حاضر موجود نیست."], { replyTo: message.message_id }));
     }
     const rtl = lang === "fa";
     const name = rtl ? snap.fa : snap.en;
