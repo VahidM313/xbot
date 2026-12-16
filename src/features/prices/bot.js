@@ -305,11 +305,14 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
     const rtl = lang === "fa";
     const name = rtl ? snap.fa : snap.en;
     const priceText = formatPriceCell(snap, lang, { showMcap: true, tomanWord: rtl });
-    const hasRtl = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(priceText);
+    const hasRtl = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u200F]/.test(priceText);
     const safePriceHtml = rtl && !hasRtl ? `\u200E${escapeHtml(priceText)}\u200E` : escapeHtml(priceText);
     const sep = rtl ? " \u200F· " : " · ";
-    const timePart = snap.time ? ` · ${snap.time}` : "";
-    const base = `<b>${escapeHtml(name)}:</b> <code>${safePriceHtml}</code>${sep}<code>${escapeHtml(snap.source)}${escapeHtml(timePart)}</code>`;
+    const metaHtml = [snap.time, snap.source]
+      .filter(Boolean)
+      .map((p) => (rtl ? `\u200E${escapeHtml(p)}\u200E` : escapeHtml(p)))
+      .join(sep);
+    const base = `<b>${escapeHtml(name)}:</b> <code>${safePriceHtml}</code>${metaHtml ? `${sep}<code>${metaHtml}</code>` : ""}`;
     if (!showDiffs) {
       return sendMessageSpec(env, dest, replyTextSpec([base], { replyTo: message.message_id }));
     }
@@ -320,7 +323,8 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
       validNumber(snap.d1m) ? `1M ${snap.d1m >= 0 ? "+" : ""}${snap.d1m.toFixed(1)}%` : null,
       validNumber(snap.d1y) ? `1Y ${snap.d1y >= 0 ? "+" : ""}${snap.d1y.toFixed(1)}%` : null,
     ].filter(Boolean);
-    const oneLine = diffs.length ? `${base} · ${escapeHtml(diffs.join(" · "))}` : base;
+    const diffHtml = diffs.map((d) => (rtl ? `\u200E${escapeHtml(d)}\u200E` : escapeHtml(d))).join(sep);
+    const oneLine = diffs.length ? `${base}${sep}${diffHtml}` : base;
     return sendMessageSpec(env, dest, replyTextSpec([oneLine], { replyTo: message.message_id }));
   }
 

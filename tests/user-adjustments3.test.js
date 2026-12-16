@@ -211,25 +211,25 @@ describe("user round-3 adjustments", () => {
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 1 });
     const faUsdt = sent.at(-1).rich_message.html;
-    expect(faUsdt).toBe("<p><b>تتر:</b> <code>290,431 تومان \u200F· \u200E172B$\u200E</code> \u200F· <code>tgju · 10:25</code></p>");
+    expect(faUsdt).toBe("<p><b>تتر:</b> <code>290,431 تومان \u200F· \u200E172B$\u200E</code> \u200F· <code>\u200E10:25\u200E \u200F· \u200Etgju\u200E</code></p>");
     expect(faUsdt).not.toContain("(");
     expect(faUsdt).not.toContain(")");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price btc", message_id: 2 });
-    expect(sent.at(-1).rich_message.html).toBe("<p><b>بیت‌کوین:</b> <code>\u200E44,469$ · 895B$\u200E</code> \u200F· <code>isig · 10:25</code></p>");
+    expect(sent.at(-1).rich_message.html).toBe("<p><b>بیت‌کوین:</b> <code>\u200E44,469$\u200E \u200F· \u200E895B$\u200E</code> \u200F· <code>\u200E10:25\u200E \u200F· \u200Eisig\u200E</code></p>");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price oz", message_id: 3 });
-    expect(sent.at(-1).rich_message.html).toContain("3,670$ · 25,518B$");
+    expect(sent.at(-1).rich_message.html).toContain("\u200E3,670$\u200E \u200F· \u200E25,518B$\u200E");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price silver_oz", message_id: 4 });
-    expect(sent.at(-1).rich_message.html).toContain("42.14$ · 2,372B$");
+    expect(sent.at(-1).rich_message.html).toContain("\u200E42.14$\u200E \u200F· \u200E2,372B$\u200E");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price spx", message_id: 5 });
-    expect(sent.at(-1).rich_message.html).toContain("6,893pt · 50,000B$");
+    expect(sent.at(-1).rich_message.html).toContain("\u200E6,893pt\u200E \u200F· \u200E50,000B$\u200E");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price بورس تهران", message_id: 6 });
     expect(sent.at(-1).rich_message.html).toBe(
-      "<p><b>بورس تهران:</b> <code>\u200E2,500,000pt\u200E \u200F· 100,000B تومان</code> \u200F· <code>tgju · 10:25</code></p>"
+      "<p><b>بورس تهران:</b> <code>\u200E2,500,000pt\u200E \u200F· 100,000B تومان</code> \u200F· <code>\u200E10:25\u200E \u200F· \u200Etgju\u200E</code></p>"
     );
 
     // General crypto table omits market cap
@@ -255,6 +255,6 @@ describe("user round-3 adjustments", () => {
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/cfg lang en", message_id: 9 });
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 10 });
-    expect(sent.at(-1).rich_message.html).toBe("<p><b>Tether:</b> <code>290,431T · 172B$</code> · <code>tgju · 10:25</code></p>");
+    expect(sent.at(-1).rich_message.html).toBe("<p><b>Tether:</b> <code>290,431T · 172B$</code> · <code>10:25 · tgju</code></p>");
   });
 });

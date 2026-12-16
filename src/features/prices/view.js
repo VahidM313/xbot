@@ -71,7 +71,6 @@ export function formatPriceCell(snap, lang = "fa", { compact = false, showMcap =
   if (lang !== "fa") return `${base} · ${mcapText}`;
   const baseRtl = RTL_CHAR_RE.test(base);
   const mcapRtl = RTL_CHAR_RE.test(mcapText);
-  if (!baseRtl && !mcapRtl) return `${base} · ${mcapText}`;
   const safeBase = baseRtl ? base : `\u200E${base}\u200E`;
   const safeMcap = mcapRtl ? mcapText : `\u200E${mcapText}\u200E`;
   return `${safeBase} \u200F· ${safeMcap}`;

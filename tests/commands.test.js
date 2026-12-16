@@ -205,7 +205,7 @@ describe("consolidated commands, prices, /exc, and dashboard", () => {
     expect(oneLineHtml).toContain("دلار");
     expect(oneLineHtml).toContain("100,000 تومان");
     expect(oneLineHtml).not.toContain("(<code>tgju");
-    expect(oneLineHtml).toContain("· <code>tgju · 10:00</code>");
+    expect(oneLineHtml).toContain("\u200F· <code>\u200E10:00\u200E \u200F· \u200Etgju\u200E</code>");
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price stock diff", message_id: 3 });
     const stockDiffHtml = tgCalls.at(-1).body.rich_message.html;
