@@ -112,9 +112,12 @@ export function parseIsignal(data = {}) {
       if (prefix === "crypto") {
         // Store both USD close (`crypto:<slug>`) and Toman price (`tether:<slug>` fallback if toomanPrice exists)
         const price = parseNum(x.close ?? x.price);
+        const rawMcap = parseNum(x.mrktCap);
+        const mcap = rawMcap !== null && rawMcap > 0 ? rawMcap : null;
         if (price !== null && price > 0) {
           out[`crypto:${unique}`] = {
             price,
+            ...(mcap !== null ? { mcap } : {}),
             d1h: parseNum(x.chg1h),
             d24h: parseNum(x.chg24h),
             d7d: parseNum(x.chg7d),
@@ -126,6 +129,7 @@ export function parseIsignal(data = {}) {
         if (tmn !== null && tmn > 0) {
           out[`tether:${unique}`] = {
             price: tmn,
+            ...(mcap !== null ? { mcap } : {}),
             d1h: parseNum(x.chg1h),
             d24h: parseNum(x.percentChgTooman ?? x.chg24h),
             d7d: parseNum(x.chg7d),

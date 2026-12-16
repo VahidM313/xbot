@@ -92,7 +92,7 @@ describe("user round-3 adjustments", () => {
     await runPrices(env, Date.now());
     const html = sent.at(-1).rich_message.html;
     expect(html).toContain("<table");
-    expect(html).toContain("110,000 تومن");
+    expect(html).toContain("110,000 تومان");
     expect(html).not.toContain("tgju");
     expect(html).not.toContain("07:00");
   });
@@ -161,7 +161,7 @@ describe("user round-3 adjustments", () => {
     expect(res?.post?.text).toBe("fast cf edge");
   });
 
-  test("single-item price reply uses تومن in fa, removes parens with ·, isolates LTR units like pt, and keeps T in en", async () => {
+  test("single-item price reply uses تومان in fa, removes parens with ·, shows market cap for stocks/crypto/metals, and keeps T in en", async () => {
     const env = makeEnv();
     const sent = [];
     globalThis.fetch = async (url, init = {}) => {
@@ -177,8 +177,31 @@ describe("user round-3 adjustments", () => {
               indicators: [
                 { name: "crypto-tether-irr", p: "2904310", t: "10:25:00" },
                 { name: "bourse", p: "2500000", t: "10:25:00" },
+                { name: "ons", p: "3670", t: "10:25:00" },
+                { name: "silver", p: "42.14", t: "10:25:00" },
               ],
             },
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("signalpardazgroup.com")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              cryptocurrency_site: [
+                { unique: "tether", close: "1", toomanPrice: "290431", mrktCap: "171700000000", time: "10:25:00" },
+                { unique: "bitcoin", close: "44469", mrktCap: "894700000000", time: "10:25:00" },
+              ],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("finance.yahoo.com")) {
+        return new Response(
+          JSON.stringify({
+            chart: { result: [{ meta: { regularMarketPrice: 6893, chartPreviousClose: 6900, regularMarketTime: Math.floor(Date.UTC(2026, 11, 16, 6, 55) / 1000) }, timestamp: [], indicators: { quote: [{}] } }] },
           }),
           { status: 200 }
         );
@@ -188,17 +211,28 @@ describe("user round-3 adjustments", () => {
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 1 });
     const faUsdt = sent.at(-1).rich_message.html;
-    expect(faUsdt).toBe("<p><b>تتر:</b> <code>290,431 تومن</code> \u200F· <code>tgju · 10:25</code></p>");
-    expect(faUsdt).not.toContain("(");
-    expect(faUsdt).not.toContain(")");
+    expect(faUsdt).toBe("<p><b>تتر:</b> <code>290,431 تومان \u200E(172B $)\u200E</code> \u200F· <code>tgju · 10:25</code></p>");
+    expect(faUsdt).not.toContain("(<code>tgju");
 
-    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price tedpix", message_id: 2 });
-    const faPt = sent.at(-1).rich_message.html;
-    expect(faPt).toBe("<p><b>شاخص کل بورس:</b> <code>\u200E2,500,000 pt\u200E</code> \u200F· <code>tgju · 10:25</code></p>");
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price btc", message_id: 2 });
+    expect(sent.at(-1).rich_message.html).toBe("<p><b>بیت‌کوین:</b> <code>\u200E44,469 $ (895B $)\u200E</code> \u200F· <code>isig · 10:25</code></p>");
 
-    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/cfg lang en", message_id: 3 });
-    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 4 });
-    const enUsdt = sent.at(-1).rich_message.html;
-    expect(enUsdt).toBe("<p><b>Tether:</b> <code>290,431 T</code> · <code>tgju · 10:25</code></p>");
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price oz", message_id: 3 });
+    expect(sent.at(-1).rich_message.html).toContain("3,670 $ (25,518B $)");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price silver_oz", message_id: 4 });
+    expect(sent.at(-1).rich_message.html).toContain("42.14 $ (2,372B $)");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price spx", message_id: 5 });
+    expect(sent.at(-1).rich_message.html).toContain("6,893 pt (50,000B $)");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price tedpix", message_id: 6 });
+    expect(sent.at(-1).rich_message.html).toBe(
+      "<p><b>شاخص کل بورس:</b> <code>\u200E2,500,000 pt\u200E (\u200E100,000B\u200E تومان)</code> \u200F· <code>tgju · 10:25</code></p>"
+    );
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/cfg lang en", message_id: 7 });
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 8 });
+    expect(sent.at(-1).rich_message.html).toBe("<p><b>Tether:</b> <code>290,431 T (172B $)</code> · <code>tgju · 10:25</code></p>");
   });
 });

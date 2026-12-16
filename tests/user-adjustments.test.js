@@ -89,7 +89,7 @@ describe("user adjustments: 6h price routine, persistent source, Persian default
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/cfg src alch", message_id: 1 });
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usd", message_id: 2 });
     const html = tgCalls.at(-1).rich_message.html;
-    expect(html).toContain("103,000 تومن");
+    expect(html).toContain("103,000 تومان");
     expect(html).toContain("alch");
   });
 

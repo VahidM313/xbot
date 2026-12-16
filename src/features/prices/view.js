@@ -35,17 +35,35 @@ export function formatExactNumber(n, { decimals } = {}) {
   });
 }
 
+const RTL_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
 export function unitSuffix(unit, lang = "en") {
-  if (unit === "toman") return lang === "fa" ? " تومن" : " T";
+  if (unit === "toman") return lang === "fa" ? " تومان" : " T";
   if (unit === "usd") return " $";
   if (unit === "pt") return " pt";
   return "";
 }
 
-export function formatPriceCell(snap, lang = "fa", { compact = false } = {}) {
+export function formatMcapSuffix(snap, lang = "fa") {
+  if (!snap || !validNumber(snap.mcap) || snap.mcap <= 0) return "";
+  return `${formatCompactNumber(snap.mcap)}${unitSuffix(snap.mcapUnit || "usd", lang)}`;
+}
+
+export function formatPriceCell(snap, lang = "fa", { compact = false, showMcap = true } = {}) {
   if (!snap || !validNumber(snap.price)) return "-";
   const num = compact ? formatCompactNumber(snap.price) : formatExactNumber(snap.price);
-  return `${num}${unitSuffix(snap.unit, lang)}`;
+  const base = `${num}${unitSuffix(snap.unit, lang)}`;
+  const mcapText = showMcap ? formatMcapSuffix(snap, lang) : "";
+  if (!mcapText) return base;
+  if (lang !== "fa") return `${base} (${mcapText})`;
+  const baseRtl = RTL_CHAR_RE.test(base);
+  const mcapRtl = RTL_CHAR_RE.test(mcapText);
+  if (!baseRtl && !mcapRtl) return `${base} (${mcapText})`;
+  const safeBase = baseRtl ? base : `\u200E${base}\u200E`;
+  const safeMcap = mcapRtl
+    ? `(\u200E${formatCompactNumber(snap.mcap)}\u200E${unitSuffix(snap.mcapUnit || "usd", lang)})`
+    : `\u200E(${mcapText})\u200E`;
+  return `${safeBase} ${safeMcap}`;
 }
 
 function formatDiffCell(snap, stepKey, lang = "en") {

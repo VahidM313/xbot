@@ -119,9 +119,26 @@ export async function getPriceSnapshots(
     const d1m = validNumber(chosen.d1m) ? chosen.d1m : pctDiff(price, lookupHistoryPrice(itemHist, nowMs, DAYS_PER_MONTH));
     const d1y = validNumber(chosen.d1y) ? chosen.d1y : pctDiff(price, lookupHistoryPrice(itemHist, nowMs, DAYS_PER_YEAR));
 
+    const allSources = Object.fromEntries(
+      Object.entries(item.sources)
+        .map(([s, k]) => [s, sources[s]?.[k] || null])
+        .filter(([, e]) => e && validNumber(e.price))
+    );
+    const liveMcap =
+      validNumber(chosen.mcap) && chosen.mcap > 0
+        ? chosen.mcap
+        : Object.values(allSources).find((e) => validNumber(e.mcap) && e.mcap > 0)?.mcap ?? null;
+    const mcap =
+      liveMcap ??
+      (validNumber(item.supplyOz) ? price * item.supplyOz : null) ??
+      (validNumber(item.mcapRef) ? item.mcapRef : null);
+    const mcapUnit = item.mcapUnit || (validNumber(mcap) ? "usd" : undefined);
+
     snaps.push({
       ...item,
       price,
+      mcap,
+      ...(mcapUnit ? { mcapUnit } : {}),
       source: chosen.source,
       time: chosen.time || "",
       d1h,
@@ -129,11 +146,7 @@ export async function getPriceSnapshots(
       d7d,
       d1m,
       d1y,
-      _allSources: Object.fromEntries(
-        Object.entries(item.sources)
-          .map(([s, k]) => [s, sources[s]?.[k] || null])
-          .filter(([, e]) => e && validNumber(e.price))
-      ),
+      _allSources: allSources,
       _liveHistory: chosen.history || null,
     });
   }
@@ -253,7 +266,7 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
     if (!snap) return sendMessageSpec(env, dest, replyTextSpec(["آیتم یافت نشد."], { replyTo: message.message_id }));
     const rows = Object.entries(snap._allSources || {}).map(([s, entry]) => [
       escapeHtml(s),
-      escapeHtml(formatPriceCell({ ...snap, price: entry.price }, lang)),
+      escapeHtml(formatPriceCell({ ...snap, price: entry.price }, lang, { showMcap: false })),
       escapeHtml(validNumber(entry.d24h) ? `${entry.d24h >= 0 ? "+" : ""}${entry.d24h.toFixed(1)}%` : "-"),
       escapeHtml(entry.time || "-"),
     ]);
@@ -405,7 +418,7 @@ function tomanPerUnit(unitId, byId) {
 function formatExcOutput(unitId, val, lang = "fa") {
   const rtl = lang === "fa";
   const labels = {
-    toman: { label: rtl ? "تومان" : "Toman", suffix: rtl ? " تومن" : " T", decimals: 0 },
+    toman: { label: rtl ? "تومان" : "Toman", suffix: rtl ? " تومان" : " T", decimals: 0 },
     usd: { label: rtl ? "دلار" : "USD", suffix: " $", decimals: 2 },
     eur: { label: rtl ? "یورو" : "EUR", suffix: " €", decimals: 2 },
     gbp: { label: rtl ? "پوند" : "GBP", suffix: " £", decimals: 2 },

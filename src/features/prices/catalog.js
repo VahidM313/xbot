@@ -47,9 +47,9 @@ export const PRICE_ITEMS = [
   { id: "coin_nim", cat: "gold", fa: "نیم سکه", en: "Half Coin", unit: "toman", sources: { tgju: "nim", isig: "coin:nim", alch: "g.nim" }, pref: "tgju", aliases: ["nim", "نیم", "نیم سکه"] },
   { id: "coin_rob", cat: "gold", fa: "ربع سکه", en: "Quarter Coin", unit: "toman", sources: { tgju: "rob", isig: "coin:rob", alch: "g.rob" }, pref: "tgju", aliases: ["rob", "ربع", "ربع سکه"] },
   { id: "coin_gerami", cat: "gold", fa: "سکه گرمی", en: "Gram Coin", unit: "toman", sources: { tgju: "gerami", isig: "coin:gerami", alch: "g.sek" }, pref: "tgju", aliases: ["gerami", "گرمی", "سکه گرمی"] },
-  { id: "oz", cat: "gold", fa: "انس جهانی طلا", en: "Gold Oz", unit: "usd", sources: { tgju: "ons", isig: "ounce:gold", alch: "g.usd_xau" }, pref: "tgju", aliases: ["ons", "ounce", "xau", "اونس", "انس", "انس طلا", "انس جهانی طلا"] },
+  { id: "oz", cat: "gold", fa: "انس جهانی طلا", en: "Gold Oz", unit: "usd", supplyOz: 6_953_000_000, mcapUnit: "usd", sources: { tgju: "ons", isig: "ounce:gold", alch: "g.usd_xau" }, pref: "tgju", aliases: ["ons", "ounce", "xau", "اونس", "انس", "انس طلا", "انس جهانی طلا"] },
   { id: "silver1g", cat: "gold", fa: "نقره ۱ گرم", en: "Silver 1g", unit: "toman", sources: { tgju: "silver_999" }, pref: "tgju", aliases: ["silver", "silver1g", "silver 1g", "g999", "999", "نقره", "نقره 1 گرم", "نقره ۱ گرم", "گرم نقره"] },
-  { id: "silver_oz", cat: "gold", fa: "انس جهانی نقره", en: "Silver Oz", unit: "usd", sources: { tgju: "silver", isig: "ounce:silver" }, pref: "tgju", aliases: ["silver_oz", "silveroz", "xag", "silver oz", "انس نقره", "انس جهانی نقره", "اونس نقره"] },
+  { id: "silver_oz", cat: "gold", fa: "انس جهانی نقره", en: "Silver Oz", unit: "usd", supplyOz: 56_296_000_000, mcapUnit: "usd", sources: { tgju: "silver", isig: "ounce:silver" }, pref: "tgju", aliases: ["silver_oz", "silveroz", "xag", "silver oz", "انس نقره", "انس جهانی نقره", "اونس نقره"] },
 
   // Energy
   { id: "brent", cat: "oil", fa: "نفت برنت", en: "Brent Crude", unit: "usd", sources: { tgju: "oil_brent", isig: "market:brent-oil", alch: "m.brent-oil" }, pref: "tgju", aliases: ["برنت", "نفت برنت"] },
