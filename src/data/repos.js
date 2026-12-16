@@ -1,0 +1,390 @@
+import { IG_GROUP_KEY_PREFIX, TELEGRAPH_TOKEN_KV_KEY } from "../config.js";
+import { kvDelete, kvGet, kvGetJson, kvPut, kvPutJson, stateDelete, stateGetJson, statePutJson } from "./store.js";
+import { normalizeTrackConfig } from "./follow-service.js";
+
+const GUARD_KEY = "cfg:guard";
+const PRIV_KEY_PREFIX = "priv:";
+const CHAT_CFG_PREFIX = "chatcfg:";
+const RM_KEY_PREFIX = "rm:";
+const RM_TTL_S = 48 * 3600;
+
+const TRACK_CONFIG_KEY = "track:config";
+const TRACK_SEEN_KEY = "track:seen";
+const TRACK_LIKED_KEY = "track:liked";
+
+const PRICE_CFG_KEY = "price:cfg";
+const PRICE_SNAP_PREFIX = "price:snap:";
+const PRICE_HIST_PREFIX = "price:hist:";
+const PRICE_WEEK_PREFIX = "price:week:";
+const PRICE_KEEP_S = 370 * 86400;
+
+export const GUARDED_COMMANDS = ["list", "cfg", "price", "alert", "del"];
+const LEGACY_PRIV_MAP = { insta: "cfg", rm: "del" };
+
+const lastRmCache = new Map();
+
+export function isOwner(env, userId) {
+  return Boolean(env?.OWNER_CHAT_ID) && String(env.OWNER_CHAT_ID) === String(userId);
+}
+
+export function isOwnerMessage(env, message) {
+  return isOwner(env, message?.from?.id) && !message?.sender_chat;
+}
+
+export function isGroupChat(chat) {
+  return chat?.type === "group" || chat?.type === "supergroup";
+}
+
+function privilegeKeys(from) {
+  return [from?.username ? `@${String(from.username).toLowerCase()}` : null, from?.id ? String(from.id) : null].filter(Boolean);
+}
+
+function normalizePrivCmd(cmd) {
+  const mapped = LEGACY_PRIV_MAP[cmd] || cmd;
+  return GUARDED_COMMANDS.includes(mapped) ? mapped : null;
+}
+
+export const globalRepo = {
+  async isGuardOn(env) {
+    return (await kvGet(env, GUARD_KEY)) !== "off";
+  },
+  setGuard(env, on) {
+    return kvPut(env, GUARD_KEY, on ? "on" : "off");
+  },
+  getTelegraphToken(env) {
+    if (env?.TELEGRAPH_TOKEN) return Promise.resolve(env.TELEGRAPH_TOKEN);
+    return kvGet(env, TELEGRAPH_TOKEN_KV_KEY);
+  },
+  setTelegraphToken(env, token) {
+    return kvPut(env, TELEGRAPH_TOKEN_KV_KEY, token);
+  },
+};
+
+function parseLegacyIgFlag(raw) {
+  if (raw === null || raw === undefined) return true;
+  if (raw === "off" || raw === "false") return false;
+  if (raw === "on" || raw === "true") return true;
+  try {
+    return JSON.parse(raw)?.enabled !== false;
+  } catch {
+    return true;
+  }
+}
+
+export const chatRepo = {
+  async getPlatformFlags(env, chatId) {
+    const id = String(chatId || "");
+    if (!id || !env?.GROUP_SETTINGS) return { x: true, ig: true, reddit: true };
+    const [igRaw, cfg] = await Promise.all([
+      kvGet(env, `${IG_GROUP_KEY_PREFIX}${id}`),
+      kvGetJson(env, `${CHAT_CFG_PREFIX}${id}`),
+    ]);
+    return {
+      x: cfg?.x !== false,
+      ig: cfg?.ig !== undefined ? cfg.ig !== false : parseLegacyIgFlag(igRaw),
+      reddit: cfg?.reddit !== false,
+    };
+  },
+
+  async setPlatformFlag(env, chatId, platform, enabled, actor = null) {
+    if (!env?.GROUP_SETTINGS || !chatId) return false;
+    const p = platform === "instagram" ? "ig" : platform;
+    if (p === "words") return chatRepo.setWordsEnabled(env, chatId, enabled, actor);
+    if (!["x", "ig", "reddit"].includes(p)) return false;
+    const id = String(chatId);
+    const current = (await kvGetJson(env, `${CHAT_CFG_PREFIX}${id}`)) || {};
+    const flags = await chatRepo.getPlatformFlags(env, id);
+    if (flags[p] === Boolean(enabled)) return true;
+    const next = {
+      ...current,
+      [p]: Boolean(enabled),
+      updatedAt: new Date().toISOString(),
+      updatedBy: actor?.id || null,
+    };
+    return kvPutJson(env, `${CHAT_CFG_PREFIX}${id}`, next);
+  },
+
+  async getWordsEnabled(env, chatId) {
+    if (!env?.GROUP_SETTINGS || !chatId) return true;
+    const cfg = await kvGetJson(env, `${CHAT_CFG_PREFIX}${String(chatId)}`);
+    return cfg?.words !== false;
+  },
+
+  async setWordsEnabled(env, chatId, enabled, actor = null) {
+    if (!env?.GROUP_SETTINGS || !chatId) return false;
+    const id = String(chatId);
+    const current = (await kvGetJson(env, `${CHAT_CFG_PREFIX}${id}`)) || {};
+    return kvPutJson(env, `${CHAT_CFG_PREFIX}${id}`, {
+      ...current,
+      words: Boolean(enabled),
+      updatedAt: new Date().toISOString(),
+      updatedBy: actor?.id || null,
+    });
+  },
+
+  async getLang(env, chatId) {
+    if (!env?.GROUP_SETTINGS || !chatId) return null;
+    const cfg = await kvGetJson(env, `${CHAT_CFG_PREFIX}${String(chatId)}`);
+    return cfg?.lang || null;
+  },
+
+  async setLang(env, chatId, lang) {
+    if (!env?.GROUP_SETTINGS || !chatId) return false;
+    const id = String(chatId);
+    const current = (await kvGetJson(env, `${CHAT_CFG_PREFIX}${id}`)) || {};
+    return kvPutJson(env, `${CHAT_CFG_PREFIX}${id}`, { ...current, lang });
+  },
+
+  async getPriceSources(env, chatId) {
+    const empty = { default: null, cats: {}, items: {} };
+    if (!env?.GROUP_SETTINGS || !chatId) return empty;
+    const cfg = await kvGetJson(env, `${CHAT_CFG_PREFIX}${String(chatId)}`);
+    const raw = cfg?.priceSrc;
+    if (!raw) return empty;
+    if (typeof raw === "string") return { default: raw, cats: {}, items: {} };
+    return {
+      default: raw.default || null,
+      cats: raw.cats && typeof raw.cats === "object" ? { ...raw.cats } : {},
+      items: raw.items && typeof raw.items === "object" ? { ...raw.items } : {},
+    };
+  },
+
+  async getPriceSource(env, chatId) {
+    return (await chatRepo.getPriceSources(env, chatId)).default;
+  },
+
+  async setPriceSource(env, chatId, src, { scope = "default", key = "" } = {}) {
+    if (!env?.GROUP_SETTINGS || !chatId) return false;
+    const id = String(chatId);
+    const current = (await kvGetJson(env, `${CHAT_CFG_PREFIX}${id}`)) || {};
+    const prev = await chatRepo.getPriceSources(env, id);
+    const next = { default: prev.default, cats: { ...prev.cats }, items: { ...prev.items } };
+    if (scope === "cat" && key) {
+      if (src) next.cats[key] = src;
+      else delete next.cats[key];
+    } else if (scope === "item" && key) {
+      if (src) next.items[key] = src;
+      else delete next.items[key];
+    } else {
+      next.default = src || null;
+    }
+    return kvPutJson(env, `${CHAT_CFG_PREFIX}${id}`, { ...current, priceSrc: next });
+  },
+
+  async isInstagramEnabled(env, chatId) {
+    return (await chatRepo.getPlatformFlags(env, chatId)).ig;
+  },
+
+  setInstagramEnabled(env, chatId, enabled, actor = null) {
+    return chatRepo.setPlatformFlag(env, chatId, "ig", enabled, actor);
+  },
+
+  async getPrivileges(env, chatId) {
+    const raw = await kvGet(env, `${PRIV_KEY_PREFIX}${chatId}`);
+    const keep = (list) =>
+      new Set(Array.isArray(list) ? list.map(normalizePrivCmd).filter(Boolean) : []);
+    try {
+      const data = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(data)) return { all: keep(data), users: new Map() };
+      const users = new Map(
+        Object.entries(data.users || {})
+          .map(([who, list]) => [who, keep(list)])
+          .filter(([, set]) => set.size)
+      );
+      return { all: keep(data.all), users };
+    } catch {
+      return { all: new Set(), users: new Map() };
+    }
+  },
+
+  setPrivileges(env, chatId, { all, users }) {
+    const list = (set) => GUARDED_COMMANDS.filter((c) => set.has(c));
+    const byUser = Object.fromEntries([...users].map(([who, set]) => [who, list(set)]).filter(([, l]) => l.length));
+    const value = Object.keys(byUser).length ? { all: list(all), users: byUser } : list(all);
+    return kvPutJson(env, `${PRIV_KEY_PREFIX}${chatId}`, value);
+  },
+
+  async canUseCommand(env, message, command) {
+    if (isOwnerMessage(env, message)) return true;
+    if (!(await globalRepo.isGuardOn(env))) return true;
+    if (!isGroupChat(message?.chat)) return false;
+    const cmd = normalizePrivCmd(command);
+    if (!cmd) return false;
+    const { all, users } = await chatRepo.getPrivileges(env, message.chat.id);
+    if (all.has(cmd)) return true;
+    return !message.sender_chat && privilegeKeys(message.from).some((k) => users.get(k)?.has(cmd));
+  },
+
+  async rememberRmIds(env, chatId, ids) {
+    if (!ids?.length) return;
+    const key = String(chatId);
+    lastRmCache.delete(key);
+    lastRmCache.set(key, ids);
+    if (lastRmCache.size > 1000) lastRmCache.delete(lastRmCache.keys().next().value);
+    await statePutJson(env, `${RM_KEY_PREFIX}${key}`, ids, { ttl: RM_TTL_S }).catch(() => {});
+  },
+
+  async getLastRmIds(env, chatId) {
+    const key = String(chatId);
+    if (lastRmCache.has(key)) return lastRmCache.get(key);
+    const ids = await stateGetJson(env, `${RM_KEY_PREFIX}${key}`).catch(() => null);
+    return Array.isArray(ids) ? ids : [];
+  },
+
+  async clearRmIds(env, chatId) {
+    const key = String(chatId);
+    lastRmCache.delete(key);
+    await statePutJson(env, `${RM_KEY_PREFIX}${key}`, [], { ttl: 60 }).catch(() => {});
+  },
+};
+
+export const trackRepo = {
+  async loadTrackConfig(env) {
+    const raw = await kvGetJson(env, TRACK_CONFIG_KEY, { cache: false });
+    return normalizeTrackConfig(raw);
+  },
+  saveTrackConfig(env, cfg) {
+    return kvPutJson(env, TRACK_CONFIG_KEY, cfg, { cache: false });
+  },
+  async loadTrackSeen(env) {
+    const seen = await stateGetJson(env, TRACK_SEEN_KEY);
+    return seen && typeof seen === "object" ? seen : {};
+  },
+  saveTrackSeen(env, seen) {
+    return statePutJson(env, TRACK_SEEN_KEY, seen);
+  },
+  async loadTrackLiked(env) {
+    const liked = await stateGetJson(env, TRACK_LIKED_KEY);
+    return liked && typeof liked === "object" ? liked : {};
+  },
+  saveTrackLiked(env, liked) {
+    return statePutJson(env, TRACK_LIKED_KEY, liked);
+  },
+};
+
+const LEGACY_PRICE_ITEM_MAP = {
+  ons: "oz",
+  g18: "gold18",
+  g24: "gold24",
+  emami: "coin_emami",
+  bahar: "coin_bahar",
+  nim: "coin_nim",
+  rob: "coin_rob",
+  gerami: "coin_gerami",
+};
+
+function mapLegacyPriceItem(id) {
+  return LEGACY_PRICE_ITEM_MAP[id] || id;
+}
+
+export function normalizePriceConfig(raw) {
+  const base = raw && typeof raw === "object" ? raw : {};
+  const chats = base.chats && typeof base.chats === "object" ? base.chats : {};
+  const alerts = Array.isArray(base.alerts) ? [...base.alerts] : [];
+  const routines = base.routines && typeof base.routines === "object" ? { ...base.routines } : {};
+  const legacySrc = base.legacySrc && typeof base.legacySrc === "object" ? { ...base.legacySrc } : {};
+  const migratedChats = base.migratedChats && typeof base.migratedChats === "object" ? { ...base.migratedChats } : {};
+
+  for (const [cid, legacy] of Object.entries(chats)) {
+    if (!legacy || typeof legacy !== "object") continue;
+    if (legacy.src && typeof legacy.src === "object" && !legacySrc[cid]) {
+      const mapped = {};
+      for (const [rawId, src] of Object.entries(legacy.src)) mapped[mapLegacyPriceItem(rawId)] = src;
+      if (Object.keys(mapped).length) legacySrc[cid] = mapped;
+    }
+    if (!migratedChats[cid]) {
+      if (!routines[cid] && legacy.routine !== false) {
+        routines[cid] = {
+          enabled: true,
+          thread: legacy.thread || null,
+          ...(legacy.slot ? { lastDay: String(legacy.slot).split("-").slice(0, 3).join("") } : {}),
+        };
+      }
+      for (const [rawId, a] of Object.entries(legacy.alerts || {})) {
+        const itemId = mapLegacyPriceItem(rawId);
+        const id = `leg_${cid}_${itemId}`;
+        if (alerts.some((x) => x.id === id)) continue;
+        const kind = a?.kind || "p";
+        const n = Number(a?.n ?? a?.pct ?? 1);
+        if (!Number.isFinite(n) || n <= 0) continue;
+        alerts.push({
+          id,
+          chatId: String(cid),
+          itemId,
+          kind: "step",
+          stepKind: kind === "p" ? "pct" : "abs",
+          stepVal: kind === "t" ? n * 1000 : n,
+          anchor: typeof a?.base === "number" && Number.isFinite(a.base) ? a.base : null,
+          lastFiredAt: 0,
+        });
+      }
+      migratedChats[cid] = true;
+    }
+  }
+  return { ...base, chats, alerts, routines, legacySrc, migratedChats };
+}
+
+export const priceRepo = {
+  async loadPriceConfig(env) {
+    const cfg = await stateGetJson(env, PRICE_CFG_KEY).catch(() => null);
+    return normalizePriceConfig(cfg);
+  },
+  savePriceConfig(env, cfg) {
+    return statePutJson(env, PRICE_CFG_KEY, cfg);
+  },
+  getPriceSnapshot(env, src) {
+    return stateGetJson(env, `${PRICE_SNAP_PREFIX}${src}`);
+  },
+  savePriceSnapshot(env, src, snap) {
+    return statePutJson(env, `${PRICE_SNAP_PREFIX}${src}`, snap, { ttl: PRICE_KEEP_S });
+  },
+  getPriceHistory(env, src) {
+    return stateGetJson(env, `${PRICE_HIST_PREFIX}${src}`);
+  },
+  savePriceHistory(env, src, hist) {
+    return statePutJson(env, `${PRICE_HIST_PREFIX}${src}`, hist);
+  },
+  getPriceWeek(env, src) {
+    return stateGetJson(env, `${PRICE_WEEK_PREFIX}${src}`);
+  },
+  savePriceWeek(env, src, week) {
+    return statePutJson(env, `${PRICE_WEEK_PREFIX}${src}`, week, { ttl: PRICE_KEEP_S });
+  },
+};
+
+export async function forgetChat(env, chatId) {
+  if (!chatId) return;
+  const id = String(chatId);
+  lastRmCache.delete(id);
+
+  if (env?.GROUP_SETTINGS) {
+    const track = await trackRepo.loadTrackConfig(env);
+    if (track.chats[id]) {
+      delete track.chats[id];
+      await trackRepo.saveTrackConfig(env, track);
+    }
+    await Promise.all([
+      kvDelete(env, `${IG_GROUP_KEY_PREFIX}${id}`),
+      kvDelete(env, `${CHAT_CFG_PREFIX}${id}`),
+      kvDelete(env, `${PRIV_KEY_PREFIX}${id}`),
+    ]);
+  }
+
+  const price = await priceRepo.loadPriceConfig(env);
+  let priceChanged = false;
+  if (price.chats?.[id]) {
+    delete price.chats[id];
+    priceChanged = true;
+  }
+  if (Array.isArray(price.alerts)) {
+    const before = price.alerts.length;
+    price.alerts = price.alerts.filter((a) => String(a.chatId) !== id);
+    if (price.alerts.length !== before) priceChanged = true;
+  }
+  if (price.routines?.[id]) {
+    delete price.routines[id];
+    priceChanged = true;
+  }
+  if (priceChanged) await priceRepo.savePriceConfig(env, price);
+  await stateDelete(env, `${RM_KEY_PREFIX}${id}`).catch(() => {});
+}

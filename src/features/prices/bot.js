@@ -1,0 +1,867 @@
+import { config } from "../../config.js";
+import { chatRepo, priceRepo } from "../../data/repos.js";
+import { offload, offloadAvailable } from "../../slave/client.js";
+import { escapeHtml } from "../../util.js";
+import { messageDestination } from "../../platforms/telegram/client.js";
+import { replyTextSpec, tableSpec } from "../../platforms/telegram/message.js";
+import { sendMessageSpec } from "../../platforms/telegram/render.js";
+import { getCommandHelpLines } from "../../commands/help.js";
+import { DEFAULT_MAIN_CATEGORIES, ITEM_BY_ID, PRICE_ITEMS, SOURCES, findPriceItem, matchPriceWords, parsePriceCategory } from "./catalog.js";
+import { fetchAllPriceSources, fetchTgjuHistory } from "./sources.js";
+import {
+  ALERT_COOLDOWN_MS,
+  DAYS_PER_MONTH,
+  DAYS_PER_WEEK,
+  DAYS_PER_YEAR,
+  jalaliDayKey,
+  jalaliDaysBack,
+  pctDiff,
+  tehranMinuteOfDay,
+  validNumber,
+} from "./time.js";
+import {
+  formatAlertNotification,
+  formatCompactNumber,
+  formatExactNumber,
+  formatPriceCell,
+  formatPriceTables,
+  formatTargetAlertNotification,
+  unitSuffix,
+} from "./view.js";
+
+export const PRICE_CRON = "*/5 * * * *";
+const HISTORY_KEEP_DAYS = DAYS_PER_YEAR + 5;
+const CACHE_TTL_MS = 60_000;
+
+let sourcesCache = { ts: 0, sources: null, hasStocks: false, hasEnergyPages: false };
+
+export function clearPriceCaches() {
+  sourcesCache = { ts: 0, sources: null, hasStocks: false, hasEnergyPages: false };
+}
+
+function lookupHistoryPrice(itemHistory, nowMs, daysAgo) {
+  if (!itemHistory) return null;
+  const targets = jalaliDaysBack(nowMs, daysAgo + 3);
+  for (const offset of [0, -1, 1, -2, 2]) {
+    const idx = daysAgo - 1 + offset;
+    if (idx >= 0 && idx < targets.length && validNumber(itemHistory[targets[idx]])) {
+      return itemHistory[targets[idx]];
+    }
+  }
+  return null;
+}
+
+async function loadSourcesFast(nowMs, { fresh = false, needStocks = true, needEnergyPages = true } = {}) {
+  const cacheFresh = !fresh && sourcesCache.sources && nowMs - sourcesCache.ts < CACHE_TTL_MS;
+  if (cacheFresh && (!needStocks || sourcesCache.hasStocks) && (!needEnergyPages || sourcesCache.hasEnergyPages)) {
+    return sourcesCache.sources;
+  }
+  if (offloadAvailable() && needStocks) {
+    const out = await offload("prices", { nowMs }, 7_000);
+    if (out.ok && out.result) {
+      sourcesCache = { ts: nowMs, sources: out.result, hasStocks: true, hasEnergyPages: true };
+      return out.result;
+    }
+  }
+  const res = await fetchAllPriceSources(nowMs, { needStocks, needEnergyPages });
+  sourcesCache = {
+    ts: nowMs,
+    sources: {
+      ...(cacheFresh ? sourcesCache.sources : {}),
+      ...res,
+      yh: needStocks ? res.yh : (cacheFresh ? sourcesCache.sources?.yh || {} : {}),
+    },
+    hasStocks: needStocks || (cacheFresh && sourcesCache.hasStocks),
+    hasEnergyPages: needEnergyPages || (cacheFresh && sourcesCache.hasEnergyPages),
+  };
+  return sourcesCache.sources;
+}
+
+export async function getPriceSnapshots(
+  env,
+  nowMs = Date.now(),
+  { fresh = false, needHistory = true, needStocks = true, needEnergyPages = true, preferredSrc = null, priceSources = null } = {}
+) {
+  const [sources, history, intraday] = await Promise.all([
+    loadSourcesFast(nowMs, { fresh, needStocks, needEnergyPages }),
+    needHistory ? priceRepo.getPriceHistory(env, "all").catch(() => ({})) : Promise.resolve({}),
+    needHistory ? priceRepo.getPriceSnapshot(env, "hour1").catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const hourPrices = intraday && nowMs - (intraday.ts || 0) <= 95 * 60_000 && nowMs - (intraday.ts || 0) >= 35 * 60_000 ? intraday.prices || {} : {};
+
+  const snaps = [];
+  for (const item of PRICE_ITEMS) {
+    const srcOrder = [
+      preferredSrc,
+      priceSources?.items?.[item.id],
+      priceSources?.cats?.[item.cat],
+      priceSources?.default,
+      item.pref,
+      ...Object.keys(item.sources),
+    ].filter((s, i, a) => s && a.indexOf(s) === i);
+    let chosen = null;
+    for (const src of srcOrder) {
+      const key = item.sources[src];
+      const entry = key ? sources[src]?.[key] : null;
+      if (entry && validNumber(entry.price)) {
+        chosen = entry;
+        break;
+      }
+    }
+    if (!chosen) continue;
+
+    const itemHist = { ...(chosen.history || {}), ...(history?.[item.id] || {}) };
+    const price = chosen.price;
+    const d1h = validNumber(chosen.d1h) ? chosen.d1h : pctDiff(price, hourPrices[item.id]);
+    const d24h = validNumber(chosen.d24h) ? chosen.d24h : pctDiff(price, lookupHistoryPrice(itemHist, nowMs, 1));
+    const d7d = validNumber(chosen.d7d) ? chosen.d7d : pctDiff(price, lookupHistoryPrice(itemHist, nowMs, DAYS_PER_WEEK));
+    const d1m = validNumber(chosen.d1m) ? chosen.d1m : pctDiff(price, lookupHistoryPrice(itemHist, nowMs, DAYS_PER_MONTH));
+    const d1y = validNumber(chosen.d1y) ? chosen.d1y : pctDiff(price, lookupHistoryPrice(itemHist, nowMs, DAYS_PER_YEAR));
+
+    snaps.push({
+      ...item,
+      price,
+      source: chosen.source,
+      time: chosen.time || "",
+      d1h,
+      d24h,
+      d7d,
+      d1m,
+      d1y,
+      _allSources: Object.fromEntries(
+        Object.entries(item.sources)
+          .map(([s, k]) => [s, sources[s]?.[k] || null])
+          .filter(([, e]) => e && validNumber(e.price))
+      ),
+      _liveHistory: chosen.history || null,
+    });
+  }
+
+  return snaps;
+}
+
+function pruneHistory(hist, nowMs) {
+  const keepSet = new Set([jalaliDayKey(nowMs), ...jalaliDaysBack(nowMs, HISTORY_KEEP_DAYS)]);
+  const out = {};
+  for (const [id, dates] of Object.entries(hist || {})) {
+    if (!dates || typeof dates !== "object") continue;
+    const kept = {};
+    for (const [k, v] of Object.entries(dates)) {
+      if (keepSet.has(k) && validNumber(v)) kept[k] = v;
+    }
+    if (Object.keys(kept).length > 0) out[id] = kept;
+  }
+  return out;
+}
+
+async function sendPriceTablesTo(env, dest, snaps, nowMs, { lang = "fa", showDiffs = false, catId = null, replyTo = null } = {}) {
+  const specs = formatPriceTables(snaps, nowMs, { lang, showDiffs, catId, replyTo });
+  let firstId = null;
+  for (const spec of specs) {
+    const id = await sendMessageSpec(env, dest, spec);
+    if (!firstId && id) firstId = id;
+  }
+  return firstId;
+}
+
+function mergeLegacySources(kvSources, cfg, chatId) {
+  const leg = cfg?.legacySrc?.[chatId];
+  if (!leg || !Object.keys(leg).length) return kvSources;
+  return {
+    ...kvSources,
+    items: { ...leg, ...(kvSources?.items || {}) },
+  };
+}
+
+export async function sendPricesView(env, message, { args = [], nowMs = Date.now(), forceAll = false } = {}) {
+  const chatId = String(message.chat.id);
+  const dest = messageDestination(message);
+  const [storedLang, kvPriceSources, priceCfg] = await Promise.all([
+    chatRepo.getLang(env, chatId),
+    chatRepo.getPriceSources(env, chatId),
+    priceRepo.loadPriceConfig(env),
+  ]);
+  const priceSources = mergeLegacySources(kvPriceSources, priceCfg, chatId);
+  const lang = storedLang || "fa";
+
+  const lowered = args.map((a) => String(a).toLowerCase());
+  if (lowered[0] === "help") {
+    return sendMessageSpec(env, dest, replyTextSpec(getCommandHelpLines("price"), { replyTo: message.message_id }));
+  }
+
+  const isCmp = lowered[0] === "cmp" || lowered[0] === "compare";
+  let preferredSrc = null;
+  let filterArgs = lowered;
+  if (lowered[0] === "src") {
+    const a1 = lowered[1];
+    const a2 = lowered[2];
+    if (["off", "reset", "default"].includes(a1)) {
+      await chatRepo.setPriceSource(env, chatId, null, { scope: "default" });
+      return sendMessageSpec(env, dest, replyTextSpec(["منبع قیمت به حالت پیش‌فرض برگشت."], { replyTo: message.message_id }));
+    }
+    const catTarget = a2 ? parsePriceCategory(a1) : null;
+    const itemTarget = a2 && !catTarget ? findPriceItem(a1) : null;
+    if ((catTarget || itemTarget) && a2) {
+      const nextSrc = ["off", "reset", "default"].includes(a2) ? null : SOURCES[a2] ? a2 : undefined;
+      if (nextSrc === undefined) {
+        return sendMessageSpec(env, dest, replyTextSpec(["منابع معتبر: <code>tgju</code> · <code>isig</code> · <code>alch</code> · <code>yh</code> · <code>off</code>"], { replyTo: message.message_id }));
+      }
+      await chatRepo.setPriceSource(env, chatId, nextSrc, {
+        scope: catTarget ? "cat" : "item",
+        key: catTarget || itemTarget.id,
+      });
+      return sendMessageSpec(
+        env,
+        dest,
+        replyTextSpec([`منبع <b>${escapeHtml(catTarget || itemTarget.fa)}</b>: <code>${escapeHtml(nextSrc || "پیش‌فرض")}</code>`], {
+          replyTo: message.message_id,
+        })
+      );
+    }
+    if (!a1 || !SOURCES[a1]) {
+      return sendMessageSpec(env, dest, replyTextSpec(["منابع معتبر: <code>tgju</code> · <code>isig</code> · <code>alch</code> · <code>yh</code>"], { replyTo: message.message_id }));
+    }
+    preferredSrc = a1;
+    filterArgs = lowered.slice(2);
+    if (filterArgs.length === 0) {
+      await chatRepo.setPriceSource(env, chatId, a1, { scope: "default" });
+      return sendMessageSpec(env, dest, replyTextSpec([`منبع پیش‌فرض قیمت روی <code>${escapeHtml(a1)}</code> تنظیم شد.`], { replyTo: message.message_id }));
+    }
+  }
+
+  const isTab = filterArgs.some((a) => ["tab", "table", "جدول"].includes(a));
+  const showDiffs = filterArgs.some((a) => ["diff", "diffs", "chg", "change", "تغییر", "تغییرات"].includes(a));
+  const allFlag = forceAll || filterArgs.some((a) => ["all", "همه"].includes(a));
+
+  const catArg = filterArgs.map(parsePriceCategory).find(Boolean) || null;
+  const itemArg = !catArg ? filterArgs.map(findPriceItem).find(Boolean) : null;
+
+  const snaps = await getPriceSnapshots(env, nowMs, {
+    preferredSrc,
+    priceSources,
+    needHistory: showDiffs,
+    needStocks: catArg === "stock" || (!catArg && !itemArg) || itemArg?.cat === "stock",
+    needEnergyPages: catArg === "oil" || (!catArg && !itemArg) || itemArg?.cat === "oil",
+  });
+  if (snaps.length === 0) {
+    return sendMessageSpec(env, dest, replyTextSpec(["منابع قیمت موقتاً در دسترس نیستند."], { replyTo: message.message_id }));
+  }
+
+  if (isCmp && itemArg) {
+    const snap = snaps.find((s) => s.id === itemArg.id);
+    if (!snap) return sendMessageSpec(env, dest, replyTextSpec(["آیتم یافت نشد."], { replyTo: message.message_id }));
+    const rows = Object.entries(snap._allSources || {}).map(([s, entry]) => [
+      escapeHtml(s),
+      escapeHtml(formatPriceCell({ ...snap, price: entry.price }, lang)),
+      escapeHtml(validNumber(entry.d24h) ? `${entry.d24h >= 0 ? "+" : ""}${entry.d24h.toFixed(1)}%` : "-"),
+      escapeHtml(entry.time || "-"),
+    ]);
+    return sendMessageSpec(
+      env,
+      dest,
+      tableSpec({
+        title: "",
+        headers: ["منبع", "قیمت", "24h", "زمان"],
+        rows,
+        rtl: lang === "fa",
+        replyTo: message.message_id,
+      })
+    );
+  }
+
+  if (itemArg && !isTab && !catArg) {
+    const snap = snaps.find((s) => s.id === itemArg.id);
+    if (!snap) {
+      return sendMessageSpec(env, dest, replyTextSpec(["قیمت این مورد در حال حاضر موجود نیست."], { replyTo: message.message_id }));
+    }
+    const name = lang === "fa" ? snap.fa : snap.en;
+    const timePart = snap.time ? ` · ${snap.time}` : "";
+    const base = `<b>${escapeHtml(name)}:</b> <code>${escapeHtml(formatPriceCell(snap, lang))}</code> (<code>${escapeHtml(snap.source)}${escapeHtml(timePart)}</code>)`;
+    if (!showDiffs) {
+      return sendMessageSpec(env, dest, replyTextSpec([base], { replyTo: message.message_id }));
+    }
+    const diffs = [
+      validNumber(snap.d1h) ? `1h ${snap.d1h >= 0 ? "+" : ""}${snap.d1h.toFixed(1)}%` : null,
+      validNumber(snap.d24h) ? `24h ${snap.d24h >= 0 ? "+" : ""}${snap.d24h.toFixed(1)}%` : null,
+      validNumber(snap.d7d) ? `7d ${snap.d7d >= 0 ? "+" : ""}${snap.d7d.toFixed(1)}%` : null,
+      validNumber(snap.d1m) ? `1M ${snap.d1m >= 0 ? "+" : ""}${snap.d1m.toFixed(1)}%` : null,
+      validNumber(snap.d1y) ? `1Y ${snap.d1y >= 0 ? "+" : ""}${snap.d1y.toFixed(1)}%` : null,
+    ].filter(Boolean);
+    const oneLine = diffs.length ? `${base} · ${escapeHtml(diffs.join(" · "))}` : base;
+    return sendMessageSpec(env, dest, replyTextSpec([oneLine], { replyTo: message.message_id }));
+  }
+
+  const filtered = catArg
+    ? snaps.filter((s) => s.cat === catArg)
+    : allFlag
+      ? snaps
+      : snaps.filter((s) => DEFAULT_MAIN_CATEGORIES.includes(s.cat));
+
+  return sendPriceTablesTo(env, dest, filtered, nowMs, {
+    lang,
+    showDiffs,
+    catId: catArg,
+    replyTo: message.message_id,
+  });
+}
+
+export async function handlePriceCommand(env, message, args = [], nowMs = Date.now()) {
+  return sendPricesView(env, message, { args, nowMs });
+}
+
+export async function answerPriceWords(env, message, matchOrText, nowMs = Date.now()) {
+  const m = typeof matchOrText === "object" && matchOrText ? matchOrText : matchPriceWords(matchOrText) || { text: String(matchOrText || "") };
+  const args = [];
+  if (m.what === "all") args.push("all");
+  else if (m.what) args.push(m.what);
+  if (m.diff) args.push("diff");
+  return sendPricesView(env, message, {
+    args,
+    nowMs,
+    forceAll: m.what === "all",
+  });
+}
+
+/* ---------- /exc Converter ---------- */
+
+const MULTIPLIERS = { k: 1e3, m: 1e6, b: 1e9 };
+
+const EXC_ALIASES = new Map([
+  ["t", "toman"], ["tmn", "toman"], ["toman", "toman"], ["تومان", "toman"], ["تومن", "toman"],
+  ["$", "usdt"],
+  ["d", "usd"], ["usd", "usd"], ["dollar", "usd"], ["دلار", "usd"],
+  ["eur", "eur"], ["euro", "eur"], ["€", "eur"], ["یورو", "eur"],
+  ["gbp", "gbp"], ["pound", "gbp"], ["£", "gbp"], ["پوند", "gbp"],
+  ["cny", "cny"], ["yuan", "cny"], ["rmb", "cny"], ["یوان", "cny"],
+  ["usdt", "usdt"], ["tether", "usdt"], ["تتر", "usdt"],
+  ["usdc", "usdc"],
+  ["btc", "btc"], ["bitcoin", "btc"], ["بیتکوین", "btc"],
+  ["eth", "eth"], ["ethereum", "eth"], ["اتریوم", "eth"],
+  ["bnb", "bnb"], ["sol", "sol"], ["solana", "sol"], ["xrp", "xrp"], ["trx", "trx"], ["pol", "pol"], ["matic", "pol"], ["doge", "doge"],
+  ["18g", "gold18"], ["g18", "gold18"], ["gold18", "gold18"], ["18k", "gold18"], ["طلا", "gold18"],
+  ["24g", "gold24"], ["g24", "gold24"], ["gold24", "gold24"], ["24k", "gold24"], ["gram", "gold24"],
+  ["oz", "oz"], ["ons", "oz"], ["ounce", "oz"], ["اونس", "oz"],
+  ["silver", "silver1g"], ["silver1g", "silver1g"], ["g999", "silver1g"], ["نقره", "silver1g"],
+  ["xag", "silver_oz"], ["silveroz", "silver_oz"], ["silver_oz", "silver_oz"], ["انس نقره", "silver_oz"],
+  ["emami", "coin_emami"], ["coin", "coin_emami"], ["سکه", "coin_emami"],
+  ["bahar", "coin_bahar"], ["بهار", "coin_bahar"],
+  ["nim", "coin_nim"], ["نیم", "coin_nim"],
+  ["rob", "coin_rob"], ["ربع", "coin_rob"],
+  ["gerami", "coin_gerami"], ["گرمی", "coin_gerami"],
+]);
+
+function normalizeExcUnit(raw) {
+  const key = String(raw || "").trim().toLowerCase();
+  return EXC_ALIASES.get(key) || findPriceItem(key)?.id || null;
+}
+
+function parseAmountToken(token) {
+  const raw = String(token || "").replace(/,/g, "").trim();
+  const m = raw.match(/^(\d+(?:\.\d+)?)([a-z\u0600-\u06ff$€£]*)$/i);
+  if (!m) return null;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const tail = m[2] || "";
+  if (!tail) return { amount: num, unit: null, explicitUnit: false };
+
+  // Prefer matching the exact trailing string as a unit (so `10btc` and `2bahar` are never
+  // split as `10 * 1e9 * "tc"`). Only split leading `k`/`m`/`b` as a numeric multiplier when
+  // the remainder is empty or a short currency code (e.g. `10mt`, `500k`, `2.5m$`, `10md`).
+  const directUnit = normalizeExcUnit(tail);
+  if (directUnit) return { amount: num, unit: directUnit, explicitUnit: true };
+
+  const lead = tail[0].toLowerCase();
+  const rest = tail.slice(1);
+  if (MULTIPLIERS[lead]) {
+    if (!rest) return { amount: num * MULTIPLIERS[lead], unit: null, explicitUnit: false };
+    const restUnit = normalizeExcUnit(rest);
+    if (restUnit) return { amount: num * MULTIPLIERS[lead], unit: restUnit, explicitUnit: true };
+  }
+  return null;
+}
+
+function tomanPerUnit(unitId, byId) {
+  if (unitId === "toman") return 1;
+  const usdToman = byId.get("usd")?.price;
+  if (unitId === "gold24") {
+    const p24 = byId.get("gold24")?.price;
+    if (validNumber(p24)) return p24;
+    const p18 = byId.get("gold18")?.price;
+    return validNumber(p18) ? p18 * (24 / 18) : null;
+  }
+  const snap = byId.get(unitId);
+  if (!snap || !validNumber(snap.price)) return null;
+  if (snap.unit === "toman") return snap.price;
+  if (snap.unit === "usd") return validNumber(usdToman) ? snap.price * usdToman : null;
+  return null;
+}
+
+function formatExcOutput(unitId, val, lang = "fa") {
+  const rtl = lang === "fa";
+  const labels = {
+    toman: { label: rtl ? "تومان" : "Toman", suffix: " T", decimals: 0 },
+    usd: { label: rtl ? "دلار" : "USD", suffix: " $", decimals: 2 },
+    eur: { label: rtl ? "یورو" : "EUR", suffix: " €", decimals: 2 },
+    gbp: { label: rtl ? "پوند" : "GBP", suffix: " £", decimals: 2 },
+    cny: { label: rtl ? "یوان" : "CNY", suffix: " CNY", decimals: 2 },
+    usdt: { label: rtl ? "تتر" : "USDT", suffix: " USDT", decimals: 2 },
+    usdc: { label: rtl ? "یواس‌دی کوین" : "USDC", suffix: " USDC", decimals: 2 },
+    btc: { label: rtl ? "بیت‌کوین" : "BTC", suffix: " BTC", decimals: 6 },
+    eth: { label: rtl ? "اتریوم" : "ETH", suffix: " ETH", decimals: 4 },
+    bnb: { label: rtl ? "بی‌ان‌بی" : "BNB", suffix: " BNB", decimals: 4 },
+    sol: { label: rtl ? "سولانا" : "SOL", suffix: " SOL", decimals: 3 },
+    xrp: { label: rtl ? "ریپل" : "XRP", suffix: " XRP", decimals: 2 },
+    trx: { label: rtl ? "ترون" : "TRX", suffix: " TRX", decimals: 2 },
+    pol: { label: rtl ? "پالیگان" : "POL", suffix: " POL", decimals: 2 },
+    doge: { label: rtl ? "دوج‌کوین" : "DOGE", suffix: " DOGE", decimals: 2 },
+    gold18: { label: rtl ? "طلای ۱۸ عیار" : "Gold 18K", suffix: " g", decimals: 2 },
+    gold24: { label: rtl ? "طلای ۲۴ عیار" : "Gold 24K", suffix: " g", decimals: 2 },
+    oz: { label: rtl ? "انس جهانی طلا" : "Gold Oz", suffix: " oz", decimals: 3 },
+    silver1g: { label: rtl ? "نقره ۱ گرم" : "Silver 1g", suffix: " g", decimals: 2 },
+    silver_oz: { label: rtl ? "انس جهانی نقره" : "Silver Oz", suffix: " oz", decimals: 3 },
+    coin_emami: { label: rtl ? "سکه امامی" : "Emami Coin", suffix: rtl ? " سکه" : " coin", decimals: 4 },
+    coin_bahar: { label: rtl ? "سکه بهار آزادی" : "Bahar Coin", suffix: rtl ? " سکه" : " coin", decimals: 4 },
+    coin_nim: { label: rtl ? "نیم سکه" : "Half Coin", suffix: rtl ? " سکه" : " coin", decimals: 4 },
+    coin_rob: { label: rtl ? "ربع سکه" : "Quarter Coin", suffix: rtl ? " سکه" : " coin", decimals: 4 },
+    coin_gerami: { label: rtl ? "سکه گرمی" : "Gram Coin", suffix: rtl ? " سکه" : " coin", decimals: 4 },
+  };
+  const info = labels[unitId] || { label: unitId.toUpperCase(), suffix: ` ${unitId.toUpperCase()}`, decimals: 2 };
+  const dec = unitId === "toman" ? 0 : val >= 1000 ? 0 : info.decimals;
+  const formatted = Number(val).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  return { label: info.label, text: `${formatted}${info.suffix}` };
+}
+
+export async function handleExcCommand(env, message, args = [], nowMs = Date.now()) {
+  const dest = messageDestination(message);
+  if (args.length === 0) {
+    return sendMessageSpec(
+      env,
+      dest,
+      replyTextSpec(
+        [
+          "<b>Currency, Crypto &amp; Gold Converter</b>",
+          "• <code>/exc 1000t</code> → USDT",
+          "• <code>/exc 100$</code> or <code>/exc 100d</code> → Toman",
+          "• <code>/exc usd 100</code> → All currencies, crypto &amp; gold",
+          "• <code>/exc 10mt 18g</code> · <code>/exc 0.5 btc eur</code>",
+        ],
+        { replyTo: message.message_id }
+      )
+    );
+  }
+
+  let amount = null;
+  let fromUnit = null;
+  let toUnit = null;
+
+  if (args.length === 1) {
+    const parsed = parseAmountToken(args[0]);
+    if (parsed && parsed.unit === "toman") {
+      amount = parsed.amount;
+      fromUnit = "toman";
+      toUnit = "usdt";
+    } else if (parsed && (parsed.unit === "usd" || parsed.unit === "usdt")) {
+      amount = parsed.amount;
+      fromUnit = parsed.unit;
+      toUnit = "toman";
+    } else if (parsed && parsed.unit) {
+      amount = parsed.amount;
+      fromUnit = parsed.unit;
+    }
+  } else if (args.length === 2) {
+    const p0 = parseAmountToken(args[0]);
+    const p1 = parseAmountToken(args[1]);
+    const u0 = normalizeExcUnit(args[0]);
+    const u1 = normalizeExcUnit(args[1]);
+    if (p0 && p0.unit && u1) {
+      amount = p0.amount;
+      fromUnit = p0.unit;
+      toUnit = u1;
+    } else if (u0 && p1 && !p1.explicitUnit) {
+      amount = p1.amount;
+      fromUnit = u0;
+    } else if (p0 && !p0.explicitUnit && u1) {
+      amount = p0.amount;
+      fromUnit = u1;
+    }
+  } else {
+    const u0 = normalizeExcUnit(args[0]);
+    const p0 = parseAmountToken(args[0]);
+    const p1 = parseAmountToken(args[1]);
+    const u1 = normalizeExcUnit(args[1]);
+    const u2 = normalizeExcUnit(args[2]);
+    if (u0 && p1 && !p1.explicitUnit && u2) {
+      amount = p1.amount;
+      fromUnit = u0;
+      toUnit = u2;
+    } else if (p0 && !p0.explicitUnit && u1 && u2) {
+      amount = p0.amount;
+      fromUnit = u1;
+      toUnit = u2;
+    }
+  }
+
+  if (!amount || !fromUnit) {
+    return sendMessageSpec(
+      env,
+      dest,
+      replyTextSpec(["Could not parse conversion. Try <code>/exc 100$</code>, <code>/exc usd 100</code>, or <code>/exc 10mt 18g</code>."], {
+        replyTo: message.message_id,
+      })
+    );
+  }
+
+  const chatId = String(message.chat.id);
+  const [storedLang, kvPriceSources, priceCfg] = await Promise.all([
+    chatRepo.getLang(env, chatId),
+    chatRepo.getPriceSources(env, chatId),
+    priceRepo.loadPriceConfig(env),
+  ]);
+  const priceSources = mergeLegacySources(kvPriceSources, priceCfg, chatId);
+  const lang = storedLang || "fa";
+
+  const snaps = await getPriceSnapshots(env, nowMs, {
+    priceSources,
+    needHistory: false,
+    needStocks: false,
+    needEnergyPages: false,
+  });
+  const byId = new Map(snaps.map((s) => [s.id, s]));
+  const fromRate = tomanPerUnit(fromUnit, byId);
+  if (!validNumber(fromRate)) {
+    return sendMessageSpec(env, dest, replyTextSpec([`نرخ <b>${escapeHtml(fromUnit)}</b> در حال حاضر موجود نیست.`], { replyTo: message.message_id }));
+  }
+
+  const totalToman = amount * fromRate;
+
+  if (toUnit) {
+    const toRate = tomanPerUnit(toUnit, byId);
+    if (!validNumber(toRate) || toRate <= 0) {
+      return sendMessageSpec(env, dest, replyTextSpec([`نرخ <b>${escapeHtml(toUnit)}</b> در حال حاضر موجود نیست.`], { replyTo: message.message_id }));
+    }
+    const outVal = totalToman / toRate;
+    const fromOut = formatExcOutput(fromUnit, amount, lang);
+    const toOut = formatExcOutput(toUnit, outVal, lang);
+    return sendMessageSpec(
+      env,
+      dest,
+      replyTextSpec([`<code>${escapeHtml(fromOut.text)}</code> = <b><code>${escapeHtml(toOut.text)}</code></b>`], {
+        replyTo: message.message_id,
+      })
+    );
+  }
+
+  const targets = [
+    "toman", "usd", "eur", "gbp", "cny",
+    "usdt", "usdc", "btc", "eth", "bnb", "sol", "xrp", "trx", "pol", "doge",
+    "gold18", "gold24", "oz", "silver1g", "silver_oz",
+    "coin_emami", "coin_bahar", "coin_nim", "coin_rob", "coin_gerami",
+  ].filter((t) => t !== fromUnit);
+
+  const rows = [];
+  for (const t of targets) {
+    const r = tomanPerUnit(t, byId);
+    if (!validNumber(r) || r <= 0) continue;
+    const out = formatExcOutput(t, totalToman / r, lang);
+    rows.push([escapeHtml(out.label), escapeHtml(out.text)]);
+  }
+
+  const rtl = lang === "fa";
+  return sendMessageSpec(
+    env,
+    dest,
+    tableSpec({
+      title: "",
+      headers: [],
+      rows,
+      rtl,
+      replyTo: message.message_id,
+    })
+  );
+}
+
+/* ---------- /alert & Cron Routine ---------- */
+
+function parseAlertStep(raw, item) {
+  const s = String(raw || "").trim().replace(/,/g, "");
+  const m = s.match(/^\$?(\d+(?:\.\d+)?)\s*(%|p|k|m|b|t|d|\$|b\$|m\$|bt|mt)?\$?$/i);
+  if (!m) return null;
+  const num = Number(m[1]);
+  const unit = (m[2] || "").toLowerCase();
+  if (!Number.isFinite(num) || num <= 0) return null;
+  if (unit === "%" || unit === "p") return { stepKind: "pct", stepVal: num, label: `${num}%` };
+
+  if (item?.mcapRef && ["m", "b", "m$", "b$", "mt", "bt", "t"].includes(unit)) {
+    const mult = unit === "t" ? 1e12 : unit.startsWith("b") ? 1e9 : 1e6;
+    const stepVal = num * mult;
+    return {
+      stepKind: "mcap",
+      stepVal,
+      label: `${formatCompactNumber(stepVal)}${unitSuffix(item.mcapUnit || "usd")}`,
+    };
+  }
+
+  const mult = unit === "b" ? 1e9 : unit === "m" ? 1e6 : unit === "k" ? 1e3 : 1;
+  return { stepKind: "abs", stepVal: num * mult, label: s };
+}
+
+export async function handleAlertCommand(env, message, args = []) {
+  const dest = messageDestination(message);
+  const chatId = String(message.chat.id);
+  const rawSub = String(args[0] || "").toLowerCase();
+  const isShorthandAdd = args.length >= 2 && !["add", "del", "every", "off", "list"].includes(rawSub) && Boolean(findPriceItem(args[0]));
+  const sub = isShorthandAdd ? "add" : rawSub;
+  const effArgs = isShorthandAdd ? ["add", ...args] : args;
+  const cfg = await priceRepo.loadPriceConfig(env);
+
+  if (sub === "off") {
+    const nextAlerts = (cfg.alerts || []).filter((a) => String(a.chatId) !== chatId);
+    await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts });
+    return sendMessageSpec(env, dest, replyTextSpec(["Cleared all price alerts for this chat."], { replyTo: message.message_id }));
+  }
+
+  if (sub === "del" && args[1]) {
+    const id = args[1];
+    const nextAlerts = (cfg.alerts || []).filter((a) => !(String(a.chatId) === chatId && a.id === id));
+    await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts });
+    return sendMessageSpec(env, dest, replyTextSpec([`Removed alert <code>${escapeHtml(id)}</code>.`], { replyTo: message.message_id }));
+  }
+
+  if (sub === "every" && args[1]) {
+    const step = Number(args[1]);
+    if (!Number.isFinite(step) || step < 5 || step > 1440) {
+      return sendMessageSpec(env, dest, replyTextSpec(["Usage: <code>/alert every 60</code> (minutes)"], { replyTo: message.message_id }));
+    }
+    const routines = { ...(cfg.routines || {}) };
+    routines[chatId] = { ...(routines[chatId] || {}), enabled: true, everyMin: Math.round(step) };
+    await priceRepo.savePriceConfig(env, { ...cfg, routines });
+    return sendMessageSpec(env, dest, replyTextSpec([`Routine interval set to every ${Math.round(step)} min.`], { replyTo: message.message_id }));
+  }
+
+  if (sub === "add" && effArgs.length >= 3) {
+    const item = findPriceItem(effArgs[1]);
+    // Step alert (`/alert add usd 5000t`, `2%`, or `/alert add spx 500B`) vs threshold (`/alert add usd > 105000`)
+    if (effArgs.length === 3) {
+      const parsed = parseAlertStep(effArgs[2], item);
+      if (!item || !parsed) {
+        return sendMessageSpec(
+          env,
+          dest,
+          replyTextSpec(
+            ["Usage: <code>/alert add usd &gt; 105000</code>, <code>/alert add usd 2%</code>, or <code>/alert add spx 500B</code>"],
+            { replyTo: message.message_id }
+          )
+        );
+      }
+      const alert = {
+        id: `${item.id}_${Date.now().toString(36).slice(-4)}`,
+        chatId,
+        itemId: item.id,
+        kind: "step",
+        stepKind: parsed.stepKind,
+        stepVal: parsed.stepVal,
+        anchor: null,
+        lastFiredAt: 0,
+      };
+      const nextAlerts = [...(cfg.alerts || []), alert];
+      await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts });
+      return sendMessageSpec(
+        env,
+        dest,
+        replyTextSpec([`Step alert saved (<code>${escapeHtml(alert.id)}</code>): <b>${escapeHtml(item.en)}</b> every ±${escapeHtml(parsed.label)}`], {
+          replyTo: message.message_id,
+        })
+      );
+    }
+
+    const op = effArgs[2];
+    const target = Number(String(effArgs[3]).replace(/,/g, ""));
+    if (!item || !["above", "below", ">", "<"].includes(op) || !Number.isFinite(target) || target <= 0) {
+      return sendMessageSpec(env, dest, replyTextSpec(["Usage: <code>/alert add usd &gt; 105000</code>"], { replyTo: message.message_id }));
+    }
+    const dir = op === ">" || op === "above" ? "above" : "below";
+    const alert = {
+      id: `${item.id}_${Date.now().toString(36).slice(-4)}`,
+      chatId,
+      itemId: item.id,
+      dir,
+      target,
+      lastFiredAt: 0,
+    };
+    const nextAlerts = [...(cfg.alerts || []), alert];
+    await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts });
+    return sendMessageSpec(
+      env,
+      dest,
+      replyTextSpec([`Alert saved (<code>${escapeHtml(alert.id)}</code>): <b>${escapeHtml(item.en)}</b> ${dir === "above" ? "≥" : "≤"} ${formatExactNumber(target)}`], {
+        replyTo: message.message_id,
+      })
+    );
+  }
+
+  const mine = (cfg.alerts || []).filter((a) => String(a.chatId) === chatId);
+  if (mine.length === 0) {
+    return sendMessageSpec(
+      env,
+      dest,
+      replyTextSpec(
+        [
+          "<b>Price Alerts</b>",
+          "No active alerts in this chat.",
+          "Add one: <code>/alert add usd &gt; 105000</code> or <code>/alert add usd 2%</code>",
+        ],
+        { replyTo: message.message_id }
+      )
+    );
+  }
+  const lines = ["<b>Price Alerts</b>", ""];
+  for (const a of mine) {
+    const item = ITEM_BY_ID.get(a.itemId);
+    const ruleStr =
+      a.kind === "step"
+        ? a.stepKind === "mcap"
+          ? `±${formatCompactNumber(a.stepVal)}${unitSuffix(item?.mcapUnit || "usd")}`
+          : `±${a.stepVal}${a.stepKind === "pct" ? "%" : ""}`
+        : `${a.dir === "above" ? "≥" : "≤"} ${formatExactNumber(a.target)}`;
+    lines.push(`• <code>${escapeHtml(a.id)}</code> · <b>${escapeHtml(item?.en || a.itemId)}</b> ${ruleStr}`);
+  }
+  return sendMessageSpec(env, dest, replyTextSpec(lines, { replyTo: message.message_id }));
+}
+
+function evaluateAlert(a, snap, nowMs, eventsByChat) {
+  if (!snap) return a;
+  if (a.kind === "step") {
+    if (!validNumber(a.anchor)) return { ...a, anchor: snap.price };
+    const mcapRef = ITEM_BY_ID.get(a.itemId)?.mcapRef || snap.mcapRef;
+    const mcapDelta =
+      a.stepKind === "mcap" && validNumber(mcapRef) && a.anchor > 0
+        ? mcapRef * ((snap.price - a.anchor) / a.anchor)
+        : null;
+    const diff =
+      a.stepKind === "mcap"
+        ? Math.abs(mcapDelta || 0)
+        : a.stepKind === "pct"
+          ? Math.abs(((snap.price - a.anchor) / a.anchor) * 100)
+          : Math.abs(snap.price - a.anchor);
+    if (diff < a.stepVal || nowMs - (a.lastFiredAt || 0) < ALERT_COOLDOWN_MS) return a;
+    const dir = snap.price >= a.anchor ? "above" : "below";
+    if (!eventsByChat.has(a.chatId)) eventsByChat.set(a.chatId, []);
+    eventsByChat.get(a.chatId).push({ ...a, dir, prevPrice: a.anchor, target: snap.price, mcapDelta, fa: snap.fa, en: snap.en, snap });
+    return { ...a, anchor: snap.price, lastFiredAt: nowMs };
+  }
+
+  if (nowMs - (a.lastFiredAt || 0) < ALERT_COOLDOWN_MS) return a;
+  const hit = a.dir === "above" ? snap.price >= a.target : snap.price <= a.target;
+  if (!hit) return a;
+  if (!eventsByChat.has(a.chatId)) eventsByChat.set(a.chatId, []);
+  eventsByChat.get(a.chatId).push({ ...a, fa: snap.fa, en: snap.en, snap });
+  return { ...a, lastFiredAt: nowMs };
+}
+
+export async function runPrices(env, nowMs = Date.now()) {
+  const [snaps, cfg, hist, hourSnap] = await Promise.all([
+    getPriceSnapshots(env, nowMs, { fresh: true }),
+    priceRepo.loadPriceConfig(env),
+    priceRepo.getPriceHistory(env, "all"),
+    priceRepo.getPriceSnapshot(env, "hour1").catch(() => null),
+  ]);
+  if (snaps.length === 0) return { updated: false, sentRoutines: 0, sentAlerts: 0 };
+
+  const today = jalaliDayKey(nowMs);
+  const nextHist = { ...(hist || {}) };
+
+  const shallowTgju = snaps.filter((s) => s.sources?.tgju && Object.keys(nextHist[s.id] || {}).length < 30);
+  if (shallowTgju.length > 0) {
+    const keys = shallowTgju.map((s) => s.sources.tgju);
+    const offloaded = offloadAvailable() ? await offload("priceWeeks", { keys, length: HISTORY_KEEP_DAYS }, 15_000) : null;
+    const fetched = offloaded?.ok && offloaded.result ? offloaded.result : await fetchTgjuHistory(keys, HISTORY_KEEP_DAYS);
+    for (const s of shallowTgju) {
+      const m = fetched[s.sources.tgju];
+      if (m && Object.keys(m).length) nextHist[s.id] = { ...(nextHist[s.id] || {}), ...m };
+    }
+  }
+
+  const pricesNow = {};
+  for (const s of snaps) {
+    nextHist[s.id] = { ...(nextHist[s.id] || {}), ...(s._liveHistory || {}), [today]: s.price };
+    pricesNow[s.id] = s.price;
+  }
+  await priceRepo.savePriceHistory(env, "all", pruneHistory(nextHist, nowMs));
+
+  if (!hourSnap || nowMs - (hourSnap.ts || 0) >= 55 * 60_000) {
+    await priceRepo.savePriceSnapshot(env, "hour1", { ts: nowMs, prices: pricesNow }).catch(() => {});
+  }
+
+  const byId = new Map(snaps.map((s) => [s.id, s]));
+  const triggeredByChat = new Map();
+  let alertsChanged = false;
+  const nextAlerts = (cfg.alerts || []).map((a) => {
+    const updated = evaluateAlert(a, byId.get(a.itemId), nowMs, triggeredByChat);
+    if (updated !== a) alertsChanged = true;
+    return updated;
+  });
+
+  let sentAlerts = 0;
+  for (const [chatId, events] of triggeredByChat) {
+    const lang = (await chatRepo.getLang(env, chatId)) || "fa";
+    const stepEvents = events.filter((e) => e.kind === "step");
+    const targetEvents = events.filter((e) => e.kind !== "step");
+    if (stepEvents.length > 0) {
+      const id = await sendMessageSpec(env, chatId, formatAlertNotification(stepEvents, nowMs, { lang }));
+      if (id) sentAlerts++;
+    }
+    if (targetEvents.length > 0) {
+      const id = await sendMessageSpec(env, chatId, formatTargetAlertNotification(targetEvents, nowMs, { lang }));
+      if (id) sentAlerts++;
+    }
+  }
+
+  // 6h fixed routine notifications: 00:00, 06:00, 12:00, 18:00 Tehran time (as tables)
+  let sentRoutines = 0;
+  const minNow = tehranMinuteOfDay(nowMs);
+  const hourNow = Math.floor(minNow / 60);
+  const minInHour = minNow % 60;
+  const slotId = hourNow % 6 === 0 && minInHour <= 25 ? `${today}:${hourNow}` : null;
+
+  const nextRoutines = { ...(cfg.routines || {}) };
+  for (const [cid, legacy] of Object.entries(cfg.chats || {})) {
+    if (!nextRoutines[cid] && legacy?.routine) {
+      nextRoutines[cid] = { enabled: true, thread: legacy.thread || null };
+    }
+  }
+  let routinesChanged = false;
+
+  for (const [chatId, r] of Object.entries(nextRoutines)) {
+    if (!r?.enabled) continue;
+    if (r.everyMin) {
+      if (nowMs - (r.lastSentAt || 0) < r.everyMin * 60_000) continue;
+    } else {
+      if (!slotId || r.lastSlot === slotId) continue;
+    }
+    const [storedLang, kvPriceSources] = await Promise.all([
+      chatRepo.getLang(env, chatId),
+      chatRepo.getPriceSources(env, chatId),
+    ]);
+    const priceSources = mergeLegacySources(kvPriceSources, cfg, chatId);
+    const lang = storedLang || "fa";
+    const dest = r.thread ? { chat_id: chatId, message_thread_id: r.thread } : chatId;
+    const hasSrc = Boolean(
+      priceSources?.default || Object.keys(priceSources?.cats || {}).length || Object.keys(priceSources?.items || {}).length
+    );
+    const chatSnaps = hasSrc ? await getPriceSnapshots(env, nowMs, { priceSources }) : snaps;
+    const filtered = chatSnaps.filter((s) => DEFAULT_MAIN_CATEGORIES.includes(s.cat));
+    const id = await sendPriceTablesTo(env, dest, filtered, nowMs, { lang, showDiffs: false });
+    if (id) {
+      sentRoutines++;
+      nextRoutines[chatId] = { ...r, ...(slotId ? { lastSlot: slotId } : {}), lastDay: today, lastSentAt: nowMs };
+      routinesChanged = true;
+    }
+  }
+
+  if (alertsChanged || routinesChanged) {
+    await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts, routines: nextRoutines });
+  }
+
+  return { updated: true, sentRoutines, sentAlerts };
+}

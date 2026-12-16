@@ -1,0 +1,52 @@
+name = "xbot"
+main = "src/master/worker.js"
+compatibility_date = "2026-12-01"
+# AsyncLocalStorage (node:async_hooks): records the messages sent for a link, for /del.
+compatibility_flags = ["nodejs_als"]
+
+# Create the KV namespace on your target Cloudflare account with:
+#   bun run kv:create
+# Then replace the id below with the generated namespace id before deploying.
+# KV holds settings, written only when they change: /cfg, /perm, /list, /ch,
+# spam blocks, and the Telegraph token (once).
+# Set DEDUPE_KV = "true" to also store update ids for redelivery protection.
+[[kv_namespaces]]
+binding = "GROUP_SETTINGS"
+id = "ee8d797e830a494a935f5c0fbff99a9c"
+
+# D1 holds what changes often (src/store.js): where each followed account is, the popular posts
+# pool and what /rm can delete. Its free plan allows 100,000 written rows a day; KV's only 1,000
+# writes, so without this database the bot checks accounts every 5 minutes instead of every
+# minute. `wrangler deploy` creates the database on the first deploy and fills in its id here.
+[[d1_databases]]
+binding = "DB"
+database_name = "xbot-state"
+
+# Secrets (set each with `bunx wrangler secret put <NAME>`):
+#   BOT_TOKEN, WEBHOOK_SECRET (required)
+#   OWNER_CHAT_ID, REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET, TELEGRAPH_TOKEN (optional)
+# Then register the webhook with the same secret: `bun run webhook:set`.
+
+# Non-secret settings; see .dev.vars.example for what each one does.
+# [vars]
+# BOT_USERNAME = "YourBot"
+# NOTIFY_TRIGGERS = "true"
+# DEDUPE_KV = "false"
+# DISPLAY_TIMEZONE = "Asia/Tehran"
+# TRANSLATE_TO = "en"
+# TRANSLATE_SKIP_LANGS = "fa"
+# IG_PROXIES = ""
+# REDDIT_USER_AGENT = "cloudflare-workers:xbot:v2.1 (by /u/your_reddit_name)"
+
+# Checks followed X accounts for new posts (see /ch and /list). Busy
+# accounts are checked every 5 minutes, regular ones every 15, quiet
+# ones every 45 and silent ones every 3 hours (5-minute without D1).
+#
+# Second cron runs prices (src/features/prices/bot.js) every 5 minutes: alerts,
+# 1h/24h/7d/1M/1Y history, and scheduled dashboard routines.
+[triggers]
+crons = ["* * * * *", "*/5 * * * *"]
+
+# Keeps console.error output (failed links, Telegram errors) in Workers Logs.
+[observability]
+enabled = true

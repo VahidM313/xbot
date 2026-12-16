@@ -1,0 +1,13 @@
+{
+  "installCommand": "bun install",
+  "buildCommand": "node scripts/fetch-fonts.js",
+  "functions": {
+    "api/card.js": {
+      "maxDuration": 60,
+      "includeFiles": "assets/fonts/**"
+    },
+    "api/work.js": {
+      "maxDuration": 60
+    }
+  }
+}

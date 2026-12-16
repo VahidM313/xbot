@@ -1,0 +1,412 @@
+import { MAX_TARGETS_PER_MESSAGE } from "../config.js";
+import { channelSignature, favOf, modeFor, postKinds, typesMatch } from "../data/follow-service.js";
+import { isOwner, trackRepo } from "../data/repos.js";
+import { offload, offloadAvailable, renderCardBytes } from "../slave/client.js";
+import { buildReplyParameters, tgCall } from "../platforms/telegram/client.js";
+import { sendImages } from "../platforms/telegram/media-send.js";
+import { presentX } from "../platforms/telegram/presenters/x.js";
+import { compareIds, fetchOwnPosts, isReplyToOther, snowflakeIdAt, snowflakeTimeS } from "../platforms/x/feed.js";
+import { fetchThread, repliedToId } from "../platforms/x/fetch.js";
+import { seedSilentChecks } from "../platforms/x/media.js";
+import { resolveX, resolveXCards } from "../platforms/x/service.js";
+import { normalizeXHandle, parseXTarget } from "../platforms/x/target.js";
+import { escapeHtml, logError } from "../util.js";
+
+const FEED_CONCURRENCY = 4;
+const TRACK_MAX_POST_AGE_S = 24 * 3600;
+const TRACK_SETTLE_S = 120;
+const TIER_KEY = "#tier";
+const chatUsernameCache = new Map();
+
+export async function resolveChannelSignature(env, list, dest = null) {
+  const direct = channelSignature(list, dest);
+  if (direct || list?.signature === "off" || list?.signature === false) return direct;
+  const ref = String(dest || (list?.channels || [])[0] || "");
+  if (!/^-100\d{5,}$/.test(ref) || !env?.BOT_TOKEN) return "";
+  if (chatUsernameCache.has(ref)) return chatUsernameCache.get(ref);
+  const res = await tgCall(env.BOT_TOKEN, "getChat", { chat_id: ref }).catch(() => null);
+  const username = res?.ok && res.result?.username ? `@${res.result.username}` : "";
+  chatUsernameCache.set(ref, username);
+  if (chatUsernameCache.size > 200) chatUsernameCache.delete(chatUsernameCache.keys().next().value);
+  return username;
+}
+
+export function activityTier(lastPostAtS, nowS = Math.floor(Date.now() / 1000)) {
+  if (!lastPostAtS) return 10;
+  const age = nowS - Number(lastPostAtS);
+  if (age < 6 * 3600) return 5;
+  if (age < 48 * 3600) return 10;
+  if (age < 7 * 86400) return 20;
+  return 30;
+}
+
+export async function deliverTrackedPost(env, dest, { postId, handle, channel = null, mode = "msg", theme = "dark", labelPrefix = "", replyParams = null, replyMarkup = null, allowReply = true } = {}) {
+  const target = parseXTarget(`https://x.com/${handle || "i"}/status/${postId}`);
+  if (mode === "img") {
+    const resolvedCards = await resolveXCards(target, { theme, up: true, top: 0 });
+    if (!allowReply && resolvedCards?.isReply) return null;
+    const { cards } = resolvedCards;
+    const images = [];
+    for (const card of cards || []) {
+      const rendered = await renderCardBytes({ card }, { renderUrl: env?.RENDER_URL, renderSecret: env?.RENDER_SECRET });
+      if (rendered.bytes) images.push({ bytes: rendered.bytes, type: rendered.type });
+    }
+    if (images.length > 0) {
+      const sig = channel?.signature && /^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(channel.signature)
+        ? `<a href="https://t.me/${channel.signature.slice(1)}">${escapeHtml(channel.signature)}</a>`
+        : channel?.signature
+          ? escapeHtml(channel.signature)
+          : "";
+      const cap = [
+        handle ? `<a href="${escapeHtml(`https://x.com/${handle}/status/${postId}`)}">@${escapeHtml(handle)}</a>` : "",
+        sig,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const id = await sendImages(env, dest, replyParams, images, cap);
+      if (id) return id;
+    }
+  }
+
+  const resolved = await resolveX(target, { up: true });
+  if (!resolved) return null;
+  if (!allowReply && resolved.kind === "post" && resolved.isReply) return null;
+  return presentX(env, dest, replyParams, resolved, { labelPrefix, channel, replyMarkup });
+}
+
+function likesOf(post) {
+  return Number(post?.likes || post?.favorite_count || 0) || 0;
+}
+
+function postTimeS(post) {
+  if (typeof post?.created_timestamp === "number") return post.created_timestamp;
+  const t = post?.created_at ? Date.parse(post.created_at) : NaN;
+  if (Number.isFinite(t)) return Math.floor(t / 1000);
+  return snowflakeTimeS(post?.id);
+}
+
+export async function seedFollowTracking(env, keyPrefix, handles, nowMs = Date.now()) {
+  const list = [...new Set((handles || []).map(normalizeXHandle).filter(Boolean))];
+  if (!list.length) return;
+  const seen = await trackRepo.loadTrackSeen(env);
+  const floorId = snowflakeIdAt(nowMs);
+  for (const h of list) {
+    const key = `${keyPrefix}:${h}`;
+    seen[key] = floorId;
+    seen[`${key}#since`] = floorId;
+  }
+  await trackRepo.saveTrackSeen(env, seen);
+}
+
+export function postMatchesEntity(entity, handle, post, isThread = false) {
+  const followed = entity?.users?.[handle];
+  if (!followed?.length) return false;
+  const kinds = postKinds(post, isThread);
+  if (!typesMatch(followed, kinds)) return false;
+  return { matched: true, kinds, threshold: favOf(entity, handle).threshold(kinds) };
+}
+
+async function fetchFeedsBatch(handleSpecs, seenByHandle = {}) {
+  const results = new Map();
+  if (handleSpecs.length === 0) return results;
+
+  if (offloadAvailable() && handleSpecs.length <= 50) {
+    const req = handleSpecs.map(({ handle, withReplies }) => ({
+      handle,
+      withReplies: Boolean(withReplies),
+      since: seenByHandle[handle] || "0",
+    }));
+    const out = await offload("feeds", { feeds: req, maxAgeS: TRACK_MAX_POST_AGE_S }, 25_000);
+    if (out.ok && Array.isArray(out.result?.feeds)) {
+      if (out.result.silent) seedSilentChecks(out.result.silent);
+      const missing = [];
+      handleSpecs.forEach((spec, i) => {
+        const entry = out.result.feeds[i];
+        if (entry?.posts) results.set(spec.handle, entry.posts);
+        else missing.push(spec);
+      });
+      if (missing.length === 0) return results;
+      handleSpecs = missing;
+    }
+  }
+
+  for (let i = 0; i < handleSpecs.length; i += FEED_CONCURRENCY) {
+    const slice = handleSpecs.slice(i, i + FEED_CONCURRENCY);
+    const settled = await Promise.all(
+      slice.map(async ({ handle, withReplies }) => {
+        try {
+          const feed = await fetchOwnPosts(handle, Boolean(withReplies));
+          return [handle, feed?.posts || feed || []];
+        } catch (err) {
+          logError(`tracking feed failed for @${handle}`, err?.message || err);
+          return [handle, null];
+        }
+      })
+    );
+    for (const [h, posts] of settled) results.set(h, posts);
+  }
+  return results;
+}
+
+export async function runTrackingCycle(env, { listNames = null, chatIds = null, onlyHandles = null, force = false, nowMs = Date.now() } = {}) {
+  const nowS = Math.floor(nowMs / 1000);
+  const minute = Math.floor(nowMs / 60_000);
+  const floorId = snowflakeIdAt(nowMs);
+  const [track, seen, liked] = await Promise.all([
+    trackRepo.loadTrackConfig(env),
+    trackRepo.loadTrackSeen(env),
+    trackRepo.loadTrackLiked(env),
+  ]);
+
+  const targets = [];
+  for (const [name, list] of Object.entries(track.lists || {})) {
+    if (listNames && !listNames.includes(name)) continue;
+    for (const dest of list.channels || []) {
+      const signature = await resolveChannelSignature(env, list, dest);
+      targets.push({
+        key: `list:${name}:${dest}`,
+        listName: name,
+        dest,
+        entity: list,
+        reviewChat: list.prev && track.review?.chat_id ? track.review : null,
+        channel: { stats: list.stats, signature },
+      });
+    }
+  }
+  for (const [cid, chat] of Object.entries(track.chats || {})) {
+    if (chatIds && !chatIds.includes(cid)) continue;
+    const dest = chat.thread ? { chat_id: cid, message_thread_id: chat.thread } : cid;
+    targets.push({ key: `chat:${cid}`, listName: null, dest, entity: chat, reviewChat: null, channel: null });
+  }
+
+  if (targets.length === 0) return { targets: 0, sent: 0, updated: 0 };
+
+  const tiers = (seen[TIER_KEY] && typeof seen[TIER_KEY] === "object" ? seen[TIER_KEY] : {});
+  const handleReplyMap = new Map();
+  for (const t of targets) {
+    for (const [rawHandle, kinds] of Object.entries(t.entity.users || {})) {
+      const h = normalizeXHandle(rawHandle);
+      if (!h) continue;
+      if (onlyHandles && !onlyHandles.includes(h)) continue;
+      const tier = Number(tiers[h]) || 15;
+      if (!force && !listNames && minute % tier !== 0) continue;
+      const prev = handleReplyMap.get(h) || false;
+      handleReplyMap.set(h, prev || (Array.isArray(kinds) && kinds.includes("rep")));
+    }
+  }
+
+  if (handleReplyMap.size === 0) return { targets: targets.length, sent: 0, updated: 0 };
+
+  const handleSpecs = [...handleReplyMap.entries()].map(([handle, withReplies]) => ({ handle, withReplies }));
+  const newestSeenByHandle = {};
+  for (const { handle } of handleSpecs) {
+    let minId = "";
+    for (const t of targets) {
+      const k = `${t.key}:${handle}`;
+      if (seen[k] && (!minId || compareIds(seen[k], minId) < 0)) minId = seen[k];
+    }
+    if (minId) newestSeenByHandle[handle] = minId;
+  }
+
+  const feeds = await fetchFeedsBatch(handleSpecs, newestSeenByHandle);
+  let sent = 0;
+  let seenChanged = false;
+  let likedChanged = false;
+
+  for (const { handle } of handleSpecs) {
+    const f = feeds.get(handle);
+    if (f?.length) {
+      const latestAt = Math.max(...f.map(postTimeS));
+      const newTier = activityTier(latestAt, nowS);
+      if (tiers[handle] !== newTier) {
+        tiers[handle] = newTier;
+        seenChanged = true;
+      }
+    }
+  }
+
+  for (const t of targets) {
+    for (const rawHandle of Object.keys(t.entity.users || {})) {
+      const handle = normalizeXHandle(rawHandle);
+      if (onlyHandles && !onlyHandles.includes(handle)) continue;
+      const feed = feeds.get(handle);
+      const seenKey = `${t.key}:${handle}`;
+      const lastSeen = seen[seenKey] || "";
+
+      if (!lastSeen) {
+        const newestInFeed = feed?.length ? [...feed].sort((a, b) => compareIds(a.id, b.id)).at(-1).id : "0";
+        seen[seenKey] = compareIds(newestInFeed, floorId) > 0 ? newestInFeed : floorId;
+        seen[`${seenKey}#since`] = seen[seenKey];
+        seenChanged = true;
+        continue;
+      }
+
+      if (!feed || feed.length === 0) continue;
+
+      const sorted = [...feed].sort((a, b) => compareIds(a.id, b.id));
+      const sinceFloor = seen[`${seenKey}#since`] || "";
+      const recentWindow = sorted.filter((p) => {
+        const ts = postTimeS(p);
+        if (ts && nowS - ts > TRACK_MAX_POST_AGE_S) return false;
+        if (ts && nowS - ts < TRACK_SETTLE_S && !force && !listNames) return false;
+        if (sinceFloor && compareIds(p.id, sinceFloor) <= 0) return false;
+        return compareIds(p.id, lastSeen) > 0 || (favOf(t.entity, handle).minFav > 0 && !liked[`${seenKey}:${p.id}`]);
+      });
+
+      const candidates = recentWindow.slice(-MAX_TARGETS_PER_MESSAGE);
+      if (candidates.length === 0) continue;
+
+      for (const post of candidates) {
+        if (repliedToId(post) && !isReplyToOther(post)) {
+          if (compareIds(post.id, seen[seenKey] || "") > 0) {
+            seen[seenKey] = post.id;
+            seenChanged = true;
+          }
+          continue;
+        }
+        const isThreadFollow = (t.entity.users[handle] || []).includes("trd");
+        let isThread = false;
+        if (isThreadFollow && !repliedToId(post)) {
+          const th = await fetchThread(post.id).catch(() => []);
+          isThread = th.length > 1;
+        }
+        const match = postMatchesEntity(t.entity, handle, post, isThread);
+        if (!match) {
+          if (compareIds(post.id, seen[seenKey] || "") > 0) {
+            seen[seenKey] = post.id;
+            seenChanged = true;
+          }
+          continue;
+        }
+
+        if (match.threshold > 0 && likesOf(post) < match.threshold) {
+          // Defer: do not mark liked or advance past this post until threshold met or 24h expires
+          continue;
+        }
+
+        const likedKey = `${seenKey}:${post.id}`;
+        if (liked[likedKey]) continue;
+
+        const { mode, theme } = modeFor(t.entity, handle, match.kinds);
+        const dest = t.reviewChat ? t.reviewChat : t.dest;
+        const replyMarkup = t.reviewChat
+          ? {
+              inline_keyboard: [[
+                { text: "Approve", callback_data: `tr:ok:${t.listName}:${handle}:${post.id}:${t.dest}` },
+                { text: "Skip", callback_data: `tr:no:${post.id}` },
+              ]],
+            }
+          : null;
+
+        const id = await deliverTrackedPost(env, dest, {
+          postId: post.id,
+          handle,
+          channel: t.channel,
+          mode,
+          theme,
+          replyMarkup,
+          allowReply: (t.entity.users[handle] || []).includes("rep"),
+        });
+
+        if (id) {
+          sent++;
+          liked[likedKey] = nowS;
+          likedChanged = true;
+        }
+        if (compareIds(post.id, seen[seenKey] || "") > 0) {
+          seen[seenKey] = post.id;
+          seenChanged = true;
+        }
+      }
+    }
+  }
+
+  seen[TIER_KEY] = tiers;
+  if (seenChanged) await trackRepo.saveTrackSeen(env, seen);
+  if (likedChanged) {
+    // Prune liked entries older than 48h
+    for (const [k, ts] of Object.entries(liked)) {
+      if (typeof ts === "number" && nowS - ts > 2 * 86400) delete liked[k];
+    }
+    await trackRepo.saveTrackLiked(env, liked);
+  }
+  return { targets: targets.length, sent, updated: seenChanged ? 1 : 0 };
+}
+
+export async function handleTrackCallback(env, cq) {
+  const data = String(cq?.data || "");
+  if (!data.startsWith("tr:")) return false;
+  if (!isOwner(env, cq?.from?.id)) {
+    await tgCall(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cq.id, text: "Owner only." });
+    return true;
+  }
+
+  const parts = data.split(":");
+  const action = parts[1];
+  if (action === "no") {
+    await tgCall(env.BOT_TOKEN, "deleteMessage", { chat_id: cq.message.chat.id, message_id: cq.message.message_id }).catch(() => {});
+    await tgCall(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cq.id, text: "Skipped" });
+    return true;
+  }
+
+  if (action === "ok" && parts.length >= 6) {
+    const [, , listName, handle, postId, ...destParts] = parts;
+    const chDest = destParts.join(":");
+    const track = await trackRepo.loadTrackConfig(env);
+    const list = track.lists?.[listName];
+    const signature = list ? await resolveChannelSignature(env, list, chDest) : "";
+    const id = await deliverTrackedPost(env, chDest, {
+      postId,
+      handle,
+      channel: list ? { stats: list.stats, signature } : { stats: true },
+    });
+    await tgCall(env.BOT_TOKEN, "editMessageReplyMarkup", {
+      chat_id: cq.message.chat.id,
+      message_id: cq.message.message_id,
+      reply_markup: { inline_keyboard: [] },
+    }).catch(() => {});
+    await tgCall(env.BOT_TOKEN, "answerCallbackQuery", {
+      callback_query_id: cq.id,
+      text: id ? "Posted to channel" : "Failed to post",
+    });
+    return true;
+  }
+  return false;
+}
+
+export async function runLatestFromChannelList(env, name, dest, { count = 1, replyTo = null } = {}) {
+  const track = await trackRepo.loadTrackConfig(env);
+  const list = track.lists?.[name];
+  const handles = Object.keys(list?.users || {});
+  if (handles.length === 0) return { count: 0, sent: 0 };
+
+  const handleSpecs = handles.map((h) => ({ handle: h, withReplies: (list.users[h] || []).includes("rep") }));
+  const feeds = await fetchFeedsBatch(handleSpecs);
+  const candidates = [];
+  for (const h of handles) {
+    for (const post of feeds.get(h) || []) {
+      if (repliedToId(post) && !isReplyToOther(post)) continue;
+      const match = postMatchesEntity(list, h, post, false);
+      if (match) candidates.push({ handle: h, kinds: match.kinds, post });
+    }
+  }
+  candidates.sort((a, b) => compareIds(b.post.id, a.post.id));
+  const slice = candidates.slice(0, Math.max(1, Math.min(count, 5)));
+  let sent = 0;
+
+  const signature = await resolveChannelSignature(env, list);
+  for (const item of slice) {
+    const { mode, theme } = modeFor(list, item.handle, item.kinds);
+    const id = await deliverTrackedPost(env, dest, {
+      postId: item.post.id,
+      handle: item.handle,
+      channel: { stats: list.stats, signature },
+      mode,
+      theme,
+      replyParams: replyTo ? buildReplyParameters(replyTo) : null,
+      allowReply: (list.users[item.handle] || []).includes("rep"),
+    });
+    if (id) sent++;
+  }
+  return { count: candidates.length, sent };
+}

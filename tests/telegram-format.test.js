@@ -1,0 +1,437 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { applyConfig } from "../src/config.js";
+import { deliverTrackedPost, runLatestFromChannelList } from "../src/features/tracking.js";
+import { makeMessageSpec, noticeSpec } from "../src/platforms/telegram/message.js";
+import { mustUseClassic, renderClassic, renderRich, sendMessageSpec } from "../src/platforms/telegram/render.js";
+import { presentInstagram } from "../src/platforms/telegram/presenters/instagram.js";
+import { presentReddit } from "../src/platforms/telegram/presenters/reddit.js";
+import { presentX } from "../src/platforms/telegram/presenters/x.js";
+
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  applyConfig({});
+});
+
+function captureTelegram({ richOk = true } = {}) {
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes("api.telegra.ph/createAccount")) {
+      return new Response(JSON.stringify({ ok: true, result: { access_token: "t-tok" } }));
+    }
+    if (u.includes("api.telegra.ph/createPage")) {
+      return new Response(JSON.stringify({ ok: true, result: { url: "https://telegra.ph/Test-Page-01" } }));
+    }
+    if (u.includes("api.telegram.org")) {
+      const method = u.split("/").pop();
+      const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
+      calls.push({ method, body });
+      if (method === "sendRichMessage" && !richOk) {
+        return new Response(JSON.stringify({ ok: false, description: "Bad Request: rejected" }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }));
+    }
+    return new Response("not found", { status: 404 });
+  };
+  return calls;
+}
+
+describe("telegram unified MessageSpec format", () => {
+  test("renderRich and renderClassic place header on top and prefix X verification badges", async () => {
+    const calls = captureTelegram();
+    await presentX(
+      { BOT_TOKEN: "1:t" },
+      100,
+      { message_id: 5 },
+      {
+        platform: "x",
+        kind: "post",
+        post: {
+          id: "1",
+          text: "Hello world",
+          author: { name: "Alice", screen_name: "alice", verification: { verified: true, type: "blue" } },
+          quote: {
+            id: "2",
+            text: "Org post",
+            author: { name: "Corp", screen_name: "corp", verification: { verified: true, type: "Business" } },
+          },
+        },
+        chain: [
+          {
+            id: "1",
+            text: "Hello world",
+            author: { name: "Alice", screen_name: "alice", verification: { verified: true, type: "blue" } },
+          },
+          {
+            id: "2",
+            text: "Org post",
+            author: { name: "Corp", screen_name: "corp", verification: { verified: true, type: "Business" } },
+          },
+        ],
+        target: { xUrl: "https://x.com/alice/status/1" },
+      }
+    );
+
+    expect(calls[0].method).toBe("sendRichMessage");
+    const html = calls[0].body.rich_message.html;
+    expect(html.startsWith("<p>𝕏 <b>Alice</b> 🔹")).toBe(true);
+    expect(html).toContain("<b>Corp</b> 🔸");
+  });
+
+  test("strict Classic gate prevents sendRichMessage for single photo/video/GIF (even with text quote) and IG/Reddit single media", async () => {
+    const singleMediaSpec = makeMessageSpec({
+      header: { icon: "𝕏", author: { name: "Bob", handle: "bob" } },
+      sections: [
+        { type: "text", text: "Look at this" },
+        { type: "media", items: [{ type: "photo", url: "https://img/1.jpg" }] },
+        { type: "quote", headerHtml: "<b>Quoted</b>", text: "Text quote", expandable: false },
+      ],
+    });
+    expect(mustUseClassic(singleMediaSpec)).toBe(true);
+
+    const calls = captureTelegram();
+    await sendMessageSpec({ BOT_TOKEN: "1:t" }, 100, singleMediaSpec);
+    expect(calls.some((c) => c.method === "sendRichMessage")).toBe(false);
+    expect(calls[0].method).toBe("sendPhoto");
+
+    const igCalls = captureTelegram();
+    await presentInstagram(
+      { BOT_TOKEN: "1:t" },
+      100,
+      { message_id: 7 },
+      {
+        platform: "instagram",
+        author: "insta_user",
+        caption: "A".repeat(1200),
+        stats: "10 Likes",
+        media: [{ type: "photo", url: "https://cdn/1.jpg" }],
+        originalUrl: "https://www.instagram.com/p/1/",
+        proxyUrl: "https://oginstagram.com/p/1/",
+        proxyHost: "oginstagram.com",
+      }
+    );
+    expect(igCalls.some((c) => c.method === "sendRichMessage")).toBe(false);
+    expect(igCalls[0].method).toBe("sendPhoto");
+    expect(igCalls[0].body.caption.startsWith("📷 <b>insta_user</b>")).toBe(true);
+    expect(igCalls[1].method).toBe("sendMessage");
+  });
+
+  test("Rich thread uses adjacent lines with no gaps between tweets and tight <hr/> around media quotes", async () => {
+    const calls = captureTelegram();
+    await presentX(
+      { BOT_TOKEN: "1:t" },
+      100,
+      { message_id: 9 },
+      {
+        platform: "x",
+        kind: "thread",
+        thread: [
+          { id: "1", text: "Tweet one", author: { name: "Gov", screen_name: "gov", verification: { verified: true, type: "Government" } } },
+          { id: "2", text: "Tweet two", author: { name: "Gov", screen_name: "gov" }, quote: { id: "9" } },
+          { id: "3", text: "Tweet three", author: { name: "Gov", screen_name: "gov" } },
+        ],
+        chains: [
+          [{ id: "1", text: "Tweet one", author: { name: "Gov", screen_name: "gov", verification: { verified: true, type: "Government" } } }],
+          [
+            { id: "2", text: "Tweet two", author: { name: "Gov", screen_name: "gov" } },
+            { id: "9", text: "Quoted pic", author: { name: "Q", screen_name: "q" }, media: { photos: [{ url: "https://img/q.jpg" }] } },
+          ],
+          [{ id: "3", text: "Tweet three", author: { name: "Gov", screen_name: "gov" } }],
+        ],
+        target: { xUrl: "https://x.com/gov/status/1" },
+      }
+    );
+
+    expect(calls[0].method).toBe("sendRichMessage");
+    const html = calls[0].body.rich_message.html;
+    expect(html).toContain("<b>Gov</b> 🏛️");
+    expect(html).toContain("<p>Tweet one</p>\n<p> </p>\n<p>Tweet two</p>");
+    expect(html).not.toContain("<p> </p>\n<hr/>");
+    expect(html).not.toContain("<hr/>\n<p> </p>");
+    expect(html).toContain("<hr/>");
+  });
+
+  test("Articles and content-heavy threads (>1200 chars) publish to Telegraph, while 10 short tweets stay inline", async () => {
+    const artCalls = captureTelegram();
+    await presentX(
+      { BOT_TOKEN: "1:t", TELEGRAPH_TOKEN: "t-tok" },
+      100,
+      { message_id: 11 },
+      {
+        platform: "x",
+        kind: "article",
+        article: { id: "a1", title: "Deep Dive", preview_text: "Summary", text: "Full article body" },
+        target: { xUrl: "https://x.com/a/article/a1" },
+      }
+    );
+    expect(artCalls[0].method).toBe("sendMessage");
+    expect(artCalls[0].body.text).toContain("https://telegra.ph/Test-Page-01");
+    expect(artCalls[0].body.link_preview_options?.url).toBe("https://telegra.ph/Test-Page-01");
+
+    // 4-tweet long thread (~1500 chars like Meta AI thread) -> Telegraph
+    const longCalls = captureTelegram();
+    const fourLongPosts = Array.from({ length: 4 }, (_, i) => ({
+      id: String(i + 1),
+      text: `Paragraph ${i + 1}: ` + "x".repeat(380),
+      author: { name: "AI at Meta", screen_name: "AIatMeta" },
+    }));
+    await presentX(
+      { BOT_TOKEN: "1:t", TELEGRAPH_TOKEN: "t-tok" },
+      100,
+      { message_id: 12 },
+      {
+        platform: "x",
+        kind: "thread",
+        thread: fourLongPosts,
+        chains: fourLongPosts.map((p) => [p]),
+        target: { xUrl: "https://x.com/AIatMeta/status/1" },
+      }
+    );
+    expect(longCalls[0].method).toBe("sendMessage");
+    expect(longCalls[0].body.text).toContain("https://telegra.ph/Test-Page-01");
+
+    // 10 short tweets (<1200 chars, <=25 lines) -> stays inline Rich message
+    const shortTenCalls = captureTelegram();
+    const tenShortPosts = Array.from({ length: 10 }, (_, i) => ({
+      id: String(i + 1),
+      text: `Short tip #${i + 1}`,
+      author: { name: "A", screen_name: "a" },
+    }));
+    await presentX(
+      { BOT_TOKEN: "1:t", TELEGRAPH_TOKEN: "t-tok" },
+      100,
+      { message_id: 13 },
+      {
+        platform: "x",
+        kind: "thread",
+        thread: tenShortPosts,
+        chains: tenShortPosts.map((p) => [p]),
+        target: { xUrl: "https://x.com/a/status/1" },
+      }
+    );
+    expect(shortTenCalls[0].method).toBe("sendRichMessage");
+  });
+
+  test("multiple GIFs send as Rich format with collage and animation media", async () => {
+    const calls = captureTelegram();
+    await presentX(
+      { BOT_TOKEN: "1:t" },
+      100,
+      { message_id: 14 },
+      {
+        platform: "x",
+        kind: "post",
+        post: {
+          id: "10",
+          text: "Two GIFs",
+          author: { name: "GifUser", screen_name: "gifuser" },
+          media: {
+            videos: [
+              { url: "https://video.twimg.com/tweet_video/g1.mp4", type: "gif" },
+              { url: "https://video.twimg.com/tweet_video/g2.mp4", type: "gif" },
+            ],
+          },
+        },
+        chain: [
+          {
+            id: "10",
+            text: "Two GIFs",
+            author: { name: "GifUser", screen_name: "gifuser" },
+            media: {
+              videos: [
+                { url: "https://video.twimg.com/tweet_video/g1.mp4", type: "gif" },
+                { url: "https://video.twimg.com/tweet_video/g2.mp4", type: "gif" },
+              ],
+            },
+          },
+        ],
+        target: { xUrl: "https://x.com/gifuser/status/10" },
+      }
+    );
+    expect(calls[0].method).toBe("sendRichMessage");
+    expect(calls[0].body.rich_message.html).toContain("<tg-collage>");
+    expect(calls[0].body.rich_message.media).toHaveLength(2);
+    expect(calls[0].body.rich_message.media[0].media.type).toBe("animation");
+  });
+
+  test("single photo/video/GIF tweet with long caption sends as Rich format with media at top then caption", async () => {
+    const longText = "Long caption ".repeat(110).trim();
+    const cases = [
+      { label: "photo", media: { photos: [{ url: "https://pbs.twimg.com/media/p1.jpg" }] }, tag: "<img " },
+      { label: "video", media: { videos: [{ url: "https://video.twimg.com/ext_tw_video/v1.mp4", type: "video" }] }, tag: "<video " },
+      { label: "gif", media: { videos: [{ url: "https://video.twimg.com/tweet_video/g1.mp4", type: "gif" }] }, tag: "<video src=\"tg://video?id=anim_" },
+    ];
+    for (const c of cases) {
+      const calls = captureTelegram();
+      const post = { id: "20", text: longText, author: { name: "Author", screen_name: "author" }, media: c.media };
+      await presentX(
+        { BOT_TOKEN: "1:t" },
+        100,
+        { message_id: 20 },
+        { platform: "x", kind: "post", post, chain: [post], target: { xUrl: "https://x.com/author/status/20" } }
+      );
+      expect(calls[0].method).toBe("sendRichMessage");
+      const html = calls[0].body.rich_message.html;
+      expect(html.startsWith(c.tag)).toBe(true);
+      expect(html.indexOf(c.tag)).toBeLessThan(html.indexOf("Author"));
+      expect(html.indexOf("Author")).toBeLessThan(html.indexOf("Long caption"));
+    }
+
+    // Short single GIF still uses Classic sendAnimation
+    const shortCalls = captureTelegram();
+    const shortGif = {
+      id: "21",
+      text: "Short",
+      author: { name: "Author", screen_name: "author" },
+      media: { videos: [{ url: "https://video.twimg.com/tweet_video/g1.mp4", type: "gif" }] },
+    };
+    await presentX(
+      { BOT_TOKEN: "1:t" },
+      100,
+      { message_id: 21 },
+      { platform: "x", kind: "post", post: shortGif, chain: [shortGif], target: { xUrl: "https://x.com/author/status/21" } }
+    );
+    expect(shortCalls[0].method).toBe("sendAnimation");
+  });
+
+  test("channel lists default signature to @channel username and list replies use /up parent format", async () => {
+    const tgCalls = [];
+    const kvStore = new Map([
+      [
+        "track:config",
+        JSON.stringify({
+          lists: {
+            news: {
+              users: { bob: ["txt", "rep"] },
+              channels: ["@MyNewsChannel"],
+              prev: false,
+              stats: true,
+            },
+          },
+          chats: {},
+          review: null,
+        }),
+      ],
+    ]);
+    const env = {
+      BOT_TOKEN: "1:t",
+      GROUP_SETTINGS: {
+        get: async (k) => (kvStore.has(k) ? kvStore.get(k) : null),
+        put: async (k, v) => kvStore.set(k, String(v)),
+        delete: async (k) => kvStore.delete(k),
+      },
+    };
+
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        tgCalls.push({ method: u.split("/").pop(), body: JSON.parse(init.body) });
+        return new Response(JSON.stringify({ ok: true, result: { message_id: tgCalls.length } }));
+      }
+      if (u.includes("api.fxtwitter.com/2/profile/bob/statuses")) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: "50",
+                text: "Reply text",
+                author: { name: "Bob", screen_name: "bob" },
+                replying_to_status: "49",
+                replying_to: { status: "49", screen_name: "alice" },
+              },
+            ],
+          })
+        );
+      }
+      if (u.includes("api.fxtwitter.com/2/thread/50")) {
+        return new Response(
+          JSON.stringify({
+            thread: [
+              {
+                id: "50",
+                text: "Reply text",
+                author: { name: "Bob", screen_name: "bob" },
+                replying_to_status: "49",
+                replying_to: { status: "49", screen_name: "alice" },
+              },
+            ],
+          })
+        );
+      }
+      if (u.includes("api.fxtwitter.com/2/status/49")) {
+        return new Response(
+          JSON.stringify({
+            status: { id: "49", text: "Parent post context", author: { name: "Alice", screen_name: "alice" } },
+          })
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    await runLatestFromChannelList(env, "news", "@MyNewsChannel", { count: 1 });
+    expect(tgCalls[0].method).toBe("sendRichMessage");
+    const html = tgCalls[0].body.rich_message.html;
+    expect(html).toContain("@MyNewsChannel");
+    expect(html).toContain("https://t.me/MyNewsChannel");
+    expect(html).toContain("Parent post context");
+    expect(html).toContain("Reply text");
+
+    // Also verify deliverTrackedPost includes parent in /up format
+    tgCalls.length = 0;
+    await deliverTrackedPost(env, 100, { postId: "50", handle: "bob" });
+    expect(tgCalls[0].body.rich_message.html).toContain("Parent post context");
+  });
+
+  test("/top embeds top replies inside the SAME Rich message as collapsed expandable blockquotes", async () => {
+    const calls = captureTelegram();
+    await presentX(
+      { BOT_TOKEN: "1:t" },
+      100,
+      { message_id: 15 },
+      {
+        platform: "x",
+        kind: "post",
+        post: { id: "1", text: "Main post", author: { name: "Op", screen_name: "op" } },
+        chain: [{ id: "1", text: "Main post", author: { name: "Op", screen_name: "op" } }],
+        topReplies: [{ id: "2", text: "Great point!", author: { name: "Replier", screen_name: "rep" } }],
+        topReplyChains: [[{ id: "2", text: "Great point!", author: { name: "Replier", screen_name: "rep" } }]],
+        target: { xUrl: "https://x.com/op/status/1" },
+      }
+    );
+
+    expect(calls.length).toBe(1);
+    expect(calls[0].method).toBe("sendRichMessage");
+    const html = calls[0].body.rich_message.html;
+    expect(html).toContain("<blockquote expandable>");
+    expect(html).toContain("Top Reply [1/1]");
+    expect(html).toContain("Great point!");
+  });
+
+  test("Reddit presenter puts 🤖 header on top and renders top comments in collapsed expandable quotes", async () => {
+    const calls = captureTelegram();
+    await presentReddit(
+      { BOT_TOKEN: "1:t" },
+      100,
+      { message_id: 16 },
+      {
+        platform: "reddit",
+        kind: "api",
+        post: { subreddit_name_prefixed: "r/js", author: "dev", title: "News", selftext: "Body text", score: 10, num_comments: 2 },
+        topComments: [{ author: "u1", body: "Nice", score: 5 }],
+        media: [],
+        target: { originalUrl: "https://www.reddit.com/r/js/comments/1/", proxyUrl: "https://vxreddit.com/r/js/comments/1/" },
+      }
+    );
+    expect(calls[0].method).toBe("sendRichMessage");
+    const html = calls[0].body.rich_message.html;
+    expect(html.startsWith("<p>🤖 <b>r/js</b>")).toBe(true);
+    expect(html).toContain("<blockquote expandable>");
+  });
+
+  test("noticeSpec formats clean error notice", () => {
+    const spec = noticeSpec("X", "nothing fetched");
+    expect(renderRich(spec)).toContain("<b>Could not fetch X</b>");
+    expect(renderClassic(spec)).toContain("<i>nothing fetched</i>");
+  });
+});

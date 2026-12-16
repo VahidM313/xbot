@@ -1,0 +1,16 @@
+node_modules/
+.wrangler/
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+!.env.example
+!.dev.vars.example
+.vercel/
+.playwright-mcp/
+.worktrees/
+.superpowers/
+docs/superpowers/
+.vercel
+.env*
+assets/fonts/

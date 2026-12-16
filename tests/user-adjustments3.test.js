@@ -1,0 +1,163 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { applyConfig } from "../src/config.js";
+import { dispatchCommand } from "../src/commands/router.js";
+import { clearPriceCaches, runPrices } from "../src/features/prices/bot.js";
+import { presentX } from "../src/platforms/telegram/presenters/x.js";
+import { renderRich } from "../src/platforms/telegram/render.js";
+import { tableSpec } from "../src/platforms/telegram/message.js";
+import { resetOffload } from "../src/slave/client.js";
+import { resolveX } from "../src/platforms/x/service.js";
+import { parseXTarget } from "../src/platforms/x/target.js";
+
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  applyConfig({});
+  clearPriceCaches();
+  resetOffload();
+});
+
+function makeEnv() {
+  const db = new Database(":memory:");
+  const kvStore = new Map();
+  const statement = (sql, args = []) => ({
+    bind: (...a) => statement(sql, a),
+    first: async () => db.query(sql).get(...args) ?? null,
+    all: async () => ({ results: db.query(sql).all(...args) }),
+    run: async () => { db.query(sql).run(...args); return { success: true }; },
+  });
+  return {
+    BOT_TOKEN: "123:tok",
+    BOT_USERNAME: "xbot_test",
+    OWNER_CHAT_ID: "999",
+    GROUP_SETTINGS: {
+      get: async (k) => (kvStore.has(k) ? kvStore.get(k) : null),
+      put: async (k, v) => { kvStore.set(k, String(v)); },
+      delete: async (k) => { kvStore.delete(k); },
+    },
+    DB: { prepare: (sql) => statement(sql) },
+  };
+}
+
+describe("user round-3 adjustments", () => {
+  test("nested quotes include [i/N] counter and badge sits in front of name (after name)", async () => {
+    const sent = [];
+    globalThis.fetch = async (_u, init) => {
+      sent.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
+    };
+
+    await presentX(
+      { BOT_TOKEN: "1:t" },
+      10,
+      null,
+      {
+        platform: "x",
+        kind: "post",
+        post: { id: "1", text: "Root" },
+        chain: [
+          { id: "1", text: "Root", author: { name: "Ali", screen_name: "ali", verification: { verified: true, type: "blue" } } },
+          { id: "2", text: "Mid", author: { name: "Bob", screen_name: "bob" } },
+          { id: "3", text: "Leaf", author: { name: "Cat", screen_name: "cat" } },
+        ],
+      }
+    );
+
+    const html = sent[0].rich_message.html;
+    expect(html).toContain("<b>Ali</b> 🔹");
+    expect(html).toContain("Quote [1/2]");
+    expect(html).toContain("Quote [2/2]");
+  });
+
+  test("alert notifications render as table without source or time columns", async () => {
+    const env = makeEnv();
+    const sent = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        sent.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
+      }
+      if (u.includes("api.tgju.org/v1/widget/tmp")) {
+        return new Response(
+          JSON.stringify({ response: { indicators: [{ name: "price_dollar_rl", p: "1100000", t: "07:00:00" }] } }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/alert add usd > 105000", message_id: 1 });
+    await runPrices(env, Date.now());
+    const html = sent.at(-1).rich_message.html;
+    expect(html).toContain("<table");
+    expect(html).toContain("110,000 T");
+    expect(html).not.toContain("tgju");
+    expect(html).not.toContain("07:00");
+  });
+
+  test("strict RTL table cells lock direction on mobile/desktop with BiDi markers and silver 1g + silver oz appear in gold & /exc", async () => {
+    const html = renderRich(tableSpec({ headers: ["نام", "قیمت"], rows: [["دلار", "100,000 T"]], rtl: true }));
+    expect(html).toContain('dir="rtl"');
+    expect(html).toContain("\u200Fدلار");
+    expect(html).toContain("\u200E100,000 T");
+
+    const env = makeEnv();
+    const sent = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        sent.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
+      }
+      if (u.includes("api.tgju.org/v1/widget/tmp")) {
+        return new Response(
+          JSON.stringify({
+            response: {
+              indicators: [
+                { name: "price_dollar_rl", p: "1000000", t: "07:00:00" },
+                { name: "geram18", p: "50000000", t: "07:00:00" },
+                { name: "ons", p: "2600", t: "07:00:00" },
+                { name: "silver_999", p: "4378000", t: "07:00:00" },
+                { name: "silver", p: "42.64", t: "07:20:37" },
+              ],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price gold", message_id: 1 });
+    const goldHtml = sent.at(-1).rich_message.html;
+    expect(goldHtml).toContain("نقره ۱ گرم");
+    expect(goldHtml).toContain("انس جهانی نقره");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/exc toman 10M", message_id: 2 });
+    const excHtml = sent.at(-1).rich_message.html;
+    expect(excHtml).toContain("نقره ۱ گرم");
+    expect(excHtml).toContain("انس جهانی نقره");
+  });
+
+  test("resolveX runs directly on Cloudflare without unnecessary Vercel offload round-trip", async () => {
+    applyConfig({ RENDER_URL: "https://xbot.vercel.app/api/card", RENDER_SECRET: "sec" });
+    let workCalls = 0;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("/api/work")) {
+        workCalls++;
+        return new Response("{}", { status: 500 });
+      }
+      if (u.includes("api.fxtwitter.com")) {
+        return new Response(JSON.stringify({ tweet: { id: "5", text: "fast cf edge", author: { screen_name: "a", name: "A" } } }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const res = await resolveX(parseXTarget("https://x.com/a/status/5"));
+    expect(workCalls).toBe(0);
+    expect(res?.post?.text).toBe("fast cf edge");
+  });
+});

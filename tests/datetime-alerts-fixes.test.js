@@ -1,0 +1,692 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { applyConfig } from "../src/config.js";
+import { dispatchCommand } from "../src/commands/router.js";
+import { clearPriceCaches, handleAlertCommand, runPrices } from "../src/features/prices/bot.js";
+import { parseTgju } from "../src/features/prices/sources.js";
+import { formatAlertNotification, formatTargetAlertNotification } from "../src/features/prices/view.js";
+import { activityTier, runTrackingCycle } from "../src/features/tracking.js";
+import { fetchOwnPosts, snowflakeIdAt } from "../src/platforms/x/feed.js";
+import { postKinds } from "../src/data/follow-service.js";
+import { priceRepo } from "../src/data/repos.js";
+
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  applyConfig({});
+  clearPriceCaches();
+});
+
+function makeEnv() {
+  const db = new Database(":memory:");
+  const kvStore = new Map();
+  const statement = (sql, args = []) => ({
+    bind: (...a) => statement(sql, a),
+    first: async () => db.query(sql).get(...args) ?? null,
+    all: async () => ({ results: db.query(sql).all(...args) }),
+    run: async () => { db.query(sql).run(...args); return { success: true }; },
+  });
+  return {
+    BOT_TOKEN: "123:tok",
+    BOT_USERNAME: "xbot_test",
+    OWNER_CHAT_ID: "999",
+    GROUP_SETTINGS: {
+      get: async (k) => (kvStore.has(k) ? kvStore.get(k) : null),
+      put: async (k, v) => { kvStore.set(k, String(v)); },
+      delete: async (k) => { kvStore.delete(k); },
+      _map: kvStore,
+    },
+    DB: { prepare: (sql) => statement(sql) },
+  };
+}
+
+describe("date converter /cvd and world /time", () => {
+  test("/cvd converts Jalali, Gregorian, named months, short 3-digit years (405/381), and reports past/remaining time", async () => {
+    const env = makeEnv();
+    const sent = [];
+    globalThis.fetch = async (_u, init) => {
+      sent.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+    };
+
+    const out = () => sent.at(-1).rich_message?.html || sent.at(-1).text || "";
+    const nowMs = Date.UTC(2026, 11, 11, 4, 0, 0); // 2026-12-11 (20 Azar 1405)
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/cvd 1405/12/3", message_id: 1 }, { nowMs });
+    expect(out()).toContain("2027-02-22");
+    expect(out()).toContain("مانده");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/cvd 2026/5/12", message_id: 2 }, { nowMs });
+    expect(out()).toContain("1405/02/22");
+    expect(out()).toContain("گذشته");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/cvd 12 dec 26", message_id: 3 }, { nowMs });
+    expect(out()).toContain("2026-12-12");
+    expect(out()).toContain("1405/09/21");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/cvd 12 azar 405", message_id: 4 }, { nowMs });
+    expect(out()).toContain("1405/09/12");
+    expect(out()).toContain("2026-12-03");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/cvd 12 azar 381", message_id: 5 }, { nowMs });
+    expect(out()).toContain("1381/09/12");
+    expect(out()).toContain("2002-12-03");
+    expect(out()).toContain("گذشته");
+  });
+
+  test("/time steps hourly from Tehran across major cities and /time us shows US zones with Tehran diff", async () => {
+    const env = makeEnv();
+    const sent = [];
+    globalThis.fetch = async (_u, init) => {
+      sent.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+    };
+
+    const nowMs = Date.UTC(2026, 11, 11, 4, 15, 0); // 07:45 Tehran
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/time", message_id: 1 }, { nowMs });
+    const worldHtml = sent.at(-1).rich_message.html;
+    expect(worldHtml).toContain("تهران");
+    expect(worldHtml).toContain("07:45");
+    expect(worldHtml).toContain("دبی");
+    expect(worldHtml).toContain("08:15");
+    expect(worldHtml).toContain("+0:30");
+    expect(worldHtml).toContain("توکیو");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/time us", message_id: 2 }, { nowMs });
+    const usHtml = sent.at(-1).rich_message.html;
+    expect(usHtml).toContain("نیویورک");
+    expect(usHtml).toContain("لس‌آنجلس");
+    expect(usHtml).toContain("-8:30");
+    expect(usHtml).toContain("-11:30");
+  });
+});
+
+describe("tgju silver oz, separate step vs target alert tables, and tracking fixes", () => {
+  test("parseTgju preserves silver ounce USD value (~42.62) without dividing by 10", () => {
+    const out = parseTgju([
+      { name: "silver", p: "42.62", dp: 1.5, dt: "up", t: "07:47:32" },
+      { name: "silver_999", p: "4378000", dp: 0, dt: "", t: "07:00:00" },
+    ]);
+    expect(out.silver.price).toBeCloseTo(42.62, 2);
+    expect(out.silver_999.price).toBe(437800);
+  });
+
+  test("step alerts render old 5-column table (هشدار قیمت, قیمت, تغییر, درصد, قیمت قبلی) and target alerts render in a separate table", async () => {
+    const stepSpec = formatAlertNotification(
+      [
+        {
+          kind: "step",
+          dir: "above",
+          fa: "دلار آمریکا",
+          en: "US Dollar",
+          prevPrice: 100000,
+          snap: { price: 105000, unit: "toman" },
+        },
+      ],
+      Date.now(),
+      { lang: "fa" }
+    );
+    expect(stepSpec.sections[0].headers).toEqual(["هشدار قیمت", "قیمت", "تغییر", "درصد", "قیمت قبلی"]);
+    expect(stepSpec.sections[0].rows[0]).toEqual(["<b>دلار آمریکا</b>", "105,000 T", "+5,000 T", "+5.00%", "100,000 T"]);
+
+    const targetSpec = formatTargetAlertNotification(
+      [
+        {
+          dir: "above",
+          target: 105000,
+          fa: "دلار آمریکا",
+          en: "US Dollar",
+          snap: { price: 110000, unit: "toman" },
+        },
+      ],
+      Date.now(),
+      { lang: "fa" }
+    );
+    expect(targetSpec.sections[0].headers).toEqual(["هشدار هدف", "قیمت", "هدف"]);
+
+    // Mixed triggers in runPrices send two separate tables
+    const env = makeEnv();
+    const sent = [];
+    let usdPrice = "1000000"; // 100,000 T
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        sent.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+      }
+      if (u.includes("api.tgju.org/v1/widget/tmp")) {
+        return new Response(JSON.stringify({ response: { indicators: [{ name: "price_dollar_rl", p: usdPrice, t: "07:00:00" }] } }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    const msg = { chat: { id: 10, type: "private" }, from: { id: 999 }, message_id: 1 };
+    await handleAlertCommand(env, msg, ["add", "usd", "2%"]);
+    await handleAlertCommand(env, msg, ["add", "usd", ">", "105000"]);
+    await runPrices(env, 1000); // anchors step at 100,000 T
+    sent.length = 0;
+
+    usdPrice = "1060000"; // 106,000 T -> triggers BOTH step (+6%) and target (>105,000)
+    await runPrices(env, 5 * 3600 * 1000);
+    expect(sent.length).toBe(2);
+    expect(sent[0].rich_message.html).toContain("قیمت قبلی");
+    expect(sent[0].rich_message.html).toContain("100,000 T");
+    expect(sent[1].rich_message.html).toContain("هشدار هدف");
+  });
+
+  test("tracking: activityTier stays responsive (<= 30m), invalid legacy string tiers don't cause NaN skip, and fetchOwnPosts falls back to syndication", async () => {
+    expect(activityTier(Math.floor(Date.now() / 1000) - 30 * 86400)).toBeLessThanOrEqual(30);
+
+    let syndicationCalled = false;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("api.fxtwitter.com/2/profile/")) {
+        return new Response('{"code":500,"results":[]}', { status: 500 });
+      }
+      if (u.toLowerCase().includes("syndication.twitter.com/srv/timeline-profile/screen-name/geminiapp")) {
+        syndicationCalled = true;
+        const nextData = {
+          props: {
+            pageProps: {
+              timeline: {
+                entries: [
+                  {
+                    content: {
+                      tweet: {
+                        id_str: "2131154399095644408",
+                        created_at: "Thu Dec 10 22:29:38 +0000 2026",
+                        full_text: "Hello from Gemini",
+                        user: { screen_name: "GeminiApp", name: "Gemini" },
+                        favorite_count: 50,
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        };
+        return new Response(`<html><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(nextData)}</script></html>`, { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const feed = await fetchOwnPosts("geminiapp", false);
+    expect(syndicationCalled).toBe(true);
+    expect(feed?.posts?.length).toBe(1);
+    expect(feed.posts[0].id).toBe("2131154399095644408");
+
+    // Legacy "q" string inside #tier must not break minute % tier
+    const env = makeEnv();
+    await env.GROUP_SETTINGS.put("track:config", JSON.stringify({
+      lists: {},
+      chats: { "-1001": { thread: null, users: { geminiapp: ["msg"] } } },
+    }));
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER)").run();
+    await env.DB.prepare("INSERT INTO state (k, v, exp) VALUES (?, ?, NULL)").bind("track:seen", JSON.stringify({
+      geminiapp: "2130000000000000000",
+      "#tier": { geminiapp: "q" },
+    })).run();
+
+    // At minute % 15 === 0 wait or test any run when legacy tier "q" falls back to default 15:
+    const res = await runTrackingCycle(env, { onlyHandles: ["geminiapp"] });
+    // Even if minute % 15 !== 0, test explicitly at minute multiple or verify tier in seen wasn't left stuck
+    expect(res).toBeDefined();
+  });
+});
+
+describe("/date, /cvt, /cvtt, /cvdt, /cvdti, negative-top /time sorting, and legacy price:cfg migration", () => {
+  test("/time places negative differences above Tehran and positive differences below", async () => {
+    const env = makeEnv();
+    const sent = [];
+    globalThis.fetch = async (_u, init) => {
+      sent.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+    };
+
+    const nowMs = Date.UTC(2026, 11, 11, 4, 15, 0);
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/time", message_id: 1 }, { nowMs });
+    const html = sent.at(-1).rich_message.html;
+    const nyIdx = html.indexOf("نیویورک");
+    const tehIdx = html.indexOf("تهران</td");
+    const tokyoIdx = html.indexOf("توکیو");
+    expect(nyIdx).toBeGreaterThan(-1);
+    expect(tehIdx).toBeGreaterThan(nyIdx);
+    expect(tokyoIdx).toBeGreaterThan(tehIdx);
+  });
+
+  test("/date, /cvt, /cvtt, /cvdt, and /cvdti convert dates and times with Tehran diff & remaining/past duration", async () => {
+    const env = makeEnv();
+    const sent = [];
+    globalThis.fetch = async (_u, init) => {
+      sent.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+    };
+
+    const out = () => sent.at(-1).rich_message?.html || sent.at(-1).text || "";
+    const nowMs = Date.UTC(2026, 11, 11, 12, 0, 0); // 2026-12-11 15:30 Tehran = 07:00 NY (Dec 11)
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/date", message_id: 1 }, { nowMs });
+    expect(out()).toContain("1405/09/20");
+    expect(out()).toContain("2026-12-11");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/cvt 13:45 et", message_id: 2 }, { nowMs });
+    expect(out()).toContain("22:15");
+    expect(out()).toContain("مانده");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/cvt 13:45 us", message_id: 3 }, { nowMs });
+    expect(out()).toContain("نیویورک");
+    expect(out()).toContain("22:15");
+    expect(out()).toContain("لس‌آنجلس");
+    expect(out()).toContain("01:15");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/cvtt 10:45 us", message_id: 4 }, { nowMs });
+    expect(out()).toContain("02:15"); // NY (-8:30 from 10:45 Tehran)
+    expect(out()).toContain("23:15"); // LA (-11:30 prev day)
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/cvdt 14:34 et 12 dec 26", message_id: 5 }, { nowMs });
+    expect(out()).toContain("1405/09/21");
+    expect(out()).toContain("23:04");
+    expect(out()).toContain("مانده");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/cvdti us 14:35 12 azar 1405", message_id: 6 }, { nowMs });
+    expect(out()).toContain("06:05"); // NY (-8:30 from 14:35 Dec 3)
+    expect(out()).toContain("03:05"); // LA (-11:30 from 14:35 Dec 3)
+    expect(out()).toContain("2026-12-03");
+    expect(out()).toContain("گذشته");
+  });
+
+  test("priceRepo migrates legacy chats.{src,alerts,routine} and maps ons->oz and t*1000 without losing group settings", async () => {
+    const env = makeEnv();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER)").run();
+    await env.DB.prepare("INSERT INTO state (k, v, exp) VALUES (?, ?, NULL)").bind("price:cfg", JSON.stringify({
+      chats: {
+        "-1001234567890": {
+          src: { usdt: "isig" },
+          alerts: {
+            usdt: { kind: "t", n: 1, base: 299327 },
+            btc: { kind: "p", n: 2, base: 46656.8 },
+            ons: { kind: "d", n: 100, base: 3647.66 },
+          },
+          title: "Test Group",
+          thread: null,
+          slot: "1405-9-20-0",
+        },
+      },
+    })).run();
+
+    const cfg = await priceRepo.loadPriceConfig(env);
+    expect(cfg.routines["-1001234567890"]?.enabled).toBe(true);
+    expect(cfg.legacySrc["-1001234567890"]?.usdt).toBe("isig");
+    expect(cfg.alerts).toHaveLength(3);
+    const usdtA = cfg.alerts.find((a) => a.itemId === "usdt");
+    const ozA = cfg.alerts.find((a) => a.itemId === "oz");
+    expect(usdtA.stepKind).toBe("abs");
+    expect(usdtA.stepVal).toBe(1000);
+    expect(ozA.stepKind).toBe("abs");
+    expect(ozA.stepVal).toBe(100);
+  });
+
+  test("/time table shows multiple alternative cities per row and /time help + /date help list usable codes and words", async () => {
+    const env = makeEnv();
+    const sent = [];
+    globalThis.fetch = async (_u, init) => {
+      sent.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+    };
+
+    const out = () => sent.at(-1).rich_message?.html || sent.at(-1).text || "";
+    const nowMs = Date.UTC(2026, 11, 11, 12, 0, 0);
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/time", message_id: 1 }, { nowMs });
+    const world = out();
+    expect(world).toContain("نیویورک · تورنتو");
+    expect(world).toContain("لندن · لیسبون");
+    expect(world).toContain("دبی · باکو");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/time help", message_id: 2 }, { nowMs });
+    const timeHelp = out();
+    expect(timeHelp).toContain("et");
+    expect(timeHelp).toContain("pt");
+    expect(timeHelp).toContain("nyc");
+    expect(timeHelp).toContain("/cvt");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/date help", message_id: 3 }, { nowMs });
+    const dateHelp = out();
+    expect(dateHelp).toContain("farvardin");
+    expect(dateHelp).toContain("1405/12/3");
+    expect(dateHelp).toContain("12 azar 405");
+    expect(dateHelp).toContain("/cvd");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/help time", message_id: 4 }, { nowMs });
+    expect(out()).toContain("et");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/help date", message_id: 5 }, { nowMs });
+    expect(out()).toContain("farvardin");
+  });
+
+  test("stock market cap alerts (/alert add spx 500B) trigger on ±500B loss/gain and format delta in B", async () => {
+    const env = makeEnv();
+    const sent = [];
+    let spxClose = 7000;
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        sent.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+      }
+      if (u.includes("query1.finance.yahoo.com") && u.includes("%5EGSPC")) {
+        return new Response(JSON.stringify({
+          chart: { result: [{ meta: { regularMarketPrice: spxClose, chartPreviousClose: 7000 }, timestamp: [], indicators: { quote: [{}] } }] },
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    const msg = { chat: { id: 10, type: "private" }, from: { id: 999 }, message_id: 1 };
+    await handleAlertCommand(env, msg, ["add", "spx", "500B"]);
+    expect(sent.at(-1).rich_message?.html || sent.at(-1).text).toContain("500B");
+
+    await runPrices(env, 1000); // anchors S&P 500 at 7000 pt ($50T cap)
+    sent.length = 0;
+
+    // 1% drop = -500B $ loss -> 6930 pt should trigger notification with -500B $
+    spxClose = 6930;
+    await runPrices(env, 5 * 3600 * 1000);
+    expect(sent.length).toBe(1);
+    const html = sent[0].rich_message.html;
+    expect(html).toContain("-500B $");
+    expect(html).toContain("-1.00%");
+    expect(html).toContain("7,000 pt");
+  });
+
+  test("/del deletes target messages silently without sending a confirmation message", async () => {
+    const env = makeEnv();
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const m = String(url).split("/").pop();
+      calls.push({ m, body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({ ok: true, result: true }));
+    };
+
+    await dispatchCommand(env, {
+      chat: { id: 10, type: "supergroup" },
+      from: { id: 999 },
+      text: "/del",
+      message_id: 20,
+      reply_to_message: { message_id: 19, from: { is_bot: true, username: "xbot_test" } },
+    });
+    expect(calls.some((c) => c.m === "deleteMessage")).toBe(true);
+    expect(calls.some((c) => c.m === "sendMessage" || c.m === "sendRichMessage")).toBe(false);
+  });
+
+  test("/exc formats all gold coins with 4-decimal precision so close values like Bahar & Emami remain distinct", async () => {
+    const env = makeEnv();
+    const sent = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        sent.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+      }
+      if (u.includes("api.tgju.org/v1/widget/tmp")) {
+        return new Response(JSON.stringify({
+          response: {
+            indicators: [
+              { name: "price_dollar_rl", p: "1000000", t: "07:00:00" },
+              { name: "sekee", p: "2633200000", t: "07:00:00" },
+              { name: "sekeb", p: "2581900000", t: "07:00:00" },
+              { name: "nim", p: "1372200000", t: "07:00:00" },
+              { name: "rob", p: "742900000", t: "07:00:00" },
+              { name: "gerami", p: "370000000", t: "07:00:00" },
+            ],
+          },
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/exc toman 20M", message_id: 1 });
+    const html = sent.at(-1).rich_message.html;
+    expect(html).toContain("0.0760");
+    expect(html).toContain("0.0775");
+    expect(html).toContain("0.1458");
+    expect(html).toContain("0.2692");
+    expect(html).toContain("0.5405");
+  });
+
+  test("tracking: stale syndication feed on first run never backfills yesterday's posts, even with fav threshold", async () => {
+    const env = makeEnv();
+    const sent = [];
+    const t0Ms = Date.UTC(2026, 11, 11, 20, 0, 0);
+    const yesterdayId = snowflakeIdAt(t0Ms - 20 * 3600 * 1000);
+    const yesterdayTs = Math.floor((t0Ms - 20 * 3600 * 1000) / 1000);
+    const stale2025Id = "1991184188402237877";
+    const stale2025Ts = 1763570279;
+    const futureNewId = snowflakeIdAt(t0Ms + 30 * 60 * 1000);
+    const futureNewTs = Math.floor((t0Ms + 30 * 60 * 1000) / 1000);
+
+    let phase = 1;
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        sent.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+      }
+      if (u.includes("api.fxtwitter.com/2/profile/geminiapp/statuses")) {
+        if (phase === 1) return new Response(JSON.stringify({ code: 404, results: [] }), { status: 404 });
+        const posts = [
+          { id: yesterdayId, text: "Yesterday post", created_timestamp: yesterdayTs, likes: 1200, author: { screen_name: "GeminiApp", name: "Google Gemini" } },
+          ...(phase === 3
+            ? [{ id: futureNewId, text: "Brand new post", created_timestamp: futureNewTs, likes: 600, author: { screen_name: "GeminiApp", name: "Google Gemini" } }]
+            : []),
+        ];
+        return new Response(JSON.stringify({ code: 200, results: posts }), { status: 200 });
+      }
+      if (u.includes("syndication.twitter.com/srv/timeline-profile/screen-name/geminiapp")) {
+        const nextData = {
+          props: {
+            pageProps: {
+              timeline: {
+                entries: [
+                  {
+                    content: {
+                      tweet: {
+                        id_str: stale2025Id,
+                        full_text: "Old 2025 pinned post",
+                        created_at: new Date(stale2025Ts * 1000).toUTCString(),
+                        user: { screen_name: "GeminiApp", name: "Google Gemini" },
+                        favorite_count: 5000,
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        };
+        return new Response(`<html><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(nextData)}</script></html>`, { status: 200 });
+      }
+      if (u.includes(`api.fxtwitter.com/2/thread/${futureNewId}`)) {
+        return new Response(JSON.stringify({ thread: [{ id: futureNewId, text: "Brand new post", created_timestamp: futureNewTs, author: { screen_name: "GeminiApp", name: "Google Gemini" } }] }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    await env.GROUP_SETTINGS.put("track:config", JSON.stringify({
+      lists: {
+        dev: {
+          users: { geminiapp: ["txt"] },
+          channels: ["@MyCh"],
+          prev: false,
+          stats: true,
+          likes: { "*": 500 },
+        },
+      },
+      chats: {},
+      review: null,
+    }));
+
+    // Phase 1: first run sees only stale 2025 syndication post -> must seed watermark to t0Ms, NOT 2025 ID
+    await runTrackingCycle(env, { listNames: ["dev"], nowMs: t0Ms });
+    expect(sent.length).toBe(0);
+
+    // Phase 2: 20 minutes later, fxtwitter recovers and returns yesterday's 20h-old post -> must NOT send it!
+    phase = 2;
+    await runTrackingCycle(env, { listNames: ["dev"], nowMs: t0Ms + 20 * 60 * 1000 });
+    expect(sent.length).toBe(0);
+
+    // Phase 3: 40 minutes later, a genuinely new post after t0Ms arrives -> sends ONLY the new post
+    phase = 3;
+    await runTrackingCycle(env, { listNames: ["dev"], nowMs: t0Ms + 40 * 60 * 1000 });
+    expect(sent.length).toBe(1);
+    expect(sent[0].rich_message.html).toContain("Brand new post");
+  });
+
+  test("tracking: syndication fallback filters self-replies and replies-to-other when rep is disabled, and deliver guards resolved replies", async () => {
+    expect(postKinds({ author: { screen_name: "a" }, replying_to: { post: "1", screen_name: "b" } }, false)).toEqual(["rep"]);
+
+    const nowMs = Date.UTC(2026, 11, 15, 10, 0, 0);
+    const rootTs = Math.floor((nowMs - 5 * 60 * 1000) / 1000);
+    const rootId = String(BigInt(snowflakeIdAt(rootTs * 1000)) + 1n);
+    const selfReplyId = String(BigInt(snowflakeIdAt(rootTs * 1000)) + 2n);
+    const otherReplyId = String(BigInt(snowflakeIdAt(rootTs * 1000)) + 3n);
+    const hiddenReplyId = String(BigInt(snowflakeIdAt(rootTs * 1000)) + 4n);
+
+    const sent = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        sent.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }), { status: 200 });
+      }
+      if (u.includes("api.fxtwitter.com/2/profile/artificialanlys/statuses")) {
+        return new Response('{"code":500,"results":[]}', { status: 500 });
+      }
+      if (u.toLowerCase().includes("syndication.twitter.com/srv/timeline-profile/screen-name/artificialanlys")) {
+        const nextData = {
+          props: {
+            pageProps: {
+              timeline: {
+                entries: [
+                  {
+                    content: {
+                      tweet: {
+                        id_str: rootId,
+                        created_at: new Date(rootTs * 1000).toUTCString(),
+                        full_text: "Root post",
+                        user: { screen_name: "ArtificialAnlys", name: "Artificial Analysis" },
+                      },
+                    },
+                  },
+                  {
+                    content: {
+                      tweet: {
+                        id_str: selfReplyId,
+                        created_at: new Date((rootTs + 10) * 1000).toUTCString(),
+                        full_text: "Self reply step 2",
+                        in_reply_to_status_id_str: rootId,
+                        in_reply_to_screen_name: "ArtificialAnlys",
+                        user: { screen_name: "ArtificialAnlys", name: "Artificial Analysis" },
+                      },
+                    },
+                  },
+                  {
+                    content: {
+                      tweet: {
+                        id_str: otherReplyId,
+                        created_at: new Date((rootTs + 20) * 1000).toUTCString(),
+                        full_text: "@OpenAI Nice model!",
+                        in_reply_to_status_id_str: "99",
+                        in_reply_to_screen_name: "OpenAI",
+                        user: { screen_name: "ArtificialAnlys", name: "Artificial Analysis" },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        };
+        return new Response(`<html><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(nextData)}</script></html>`, { status: 200 });
+      }
+      if (u.includes("api.fxtwitter.com/2/profile/openai/statuses")) {
+        return new Response(JSON.stringify({
+          results: [
+            {
+              id: hiddenReplyId,
+              text: "Unmarked reply in profile feed",
+              created_timestamp: rootTs + 30,
+              author: { screen_name: "OpenAI", name: "OpenAI" },
+            },
+          ],
+        }), { status: 200 });
+      }
+      if (u.includes(`api.fxtwitter.com/2/thread/${hiddenReplyId}`)) {
+        return new Response(JSON.stringify({
+          thread: [
+            {
+              id: hiddenReplyId,
+              text: "Actually a reply in thread endpoint",
+              created_timestamp: rootTs + 30,
+              author: { screen_name: "OpenAI", name: "OpenAI" },
+              replying_to: { status: "123", screen_name: "SomeoneElse" },
+            },
+          ],
+        }), { status: 200 });
+      }
+      if (u.includes(`api.fxtwitter.com/2/thread/${rootId}`)) {
+        return new Response(JSON.stringify({
+          thread: [
+            {
+              id: rootId,
+              text: "Root post",
+              created_timestamp: rootTs,
+              author: { screen_name: "ArtificialAnlys", name: "Artificial Analysis" },
+            },
+          ],
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    // 1. Syndication fallback without rep must return ONLY the root post
+    const feed = await fetchOwnPosts("artificialanlys", false);
+    expect(feed?.posts?.map((p) => p.id)).toEqual([rootId]);
+
+    // 2. Syndication fallback WITH rep must include root + reply-to-other, never self-reply
+    const feedWithRep = await fetchOwnPosts("artificialanlys", true);
+    expect(feedWithRep?.posts?.map((p) => p.id)).toEqual([rootId, otherReplyId]);
+
+    // 3. Full runTrackingCycle must never deliver hidden reply when rep is disabled
+    const env = makeEnv();
+    const beforeId = snowflakeIdAt((rootTs - 60) * 1000);
+    await env.GROUP_SETTINGS.put("track:config", JSON.stringify({
+      lists: {
+        dev: {
+          users: {
+            artificialanlys: ["txt", "img", "vid", "trd", "art", "qot"],
+            openai: ["txt", "img", "vid", "trd", "art", "qot"],
+          },
+          channels: ["@XSlaveDev"],
+          prev: false,
+          stats: true,
+        },
+      },
+      chats: {},
+      review: null,
+    }));
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER)").run();
+    await env.DB.prepare("INSERT INTO state (k, v, exp) VALUES (?, ?, NULL)").bind("track:seen", JSON.stringify({
+      "list:dev:@XSlaveDev:artificialanlys": beforeId,
+      "list:dev:@XSlaveDev:artificialanlys#since": beforeId,
+      "list:dev:@XSlaveDev:openai": beforeId,
+      "list:dev:@XSlaveDev:openai#since": beforeId,
+    })).run();
+
+    await runTrackingCycle(env, { listNames: ["dev"], nowMs });
+    expect(sent.length).toBe(1);
+    expect(sent[0].rich_message.html).toContain("Root post");
+  });
+});

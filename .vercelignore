@@ -1,0 +1,15 @@
+.git/
+node_modules/
+.wrangler/
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+.vercel/
+.playwright-mcp/
+.worktrees/
+.superpowers/
+tests/
+docs/
+assets/fonts/*.ttf
+assets/fonts/*.otf

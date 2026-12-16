@@ -1,0 +1,182 @@
+import { escapeHtml } from "../../util.js";
+import { replyTextSpec, tableSpec } from "../../platforms/telegram/message.js";
+import { CATEGORY_BY_ID, PRICE_CATEGORIES, SOURCES } from "./catalog.js";
+import { PRICE_DIFF_STEPS, deltaFromPct, tehranStamp, validNumber } from "./time.js";
+
+export function formatCompactNumber(n) {
+  if (!validNumber(n)) return "-";
+  const abs = Math.abs(n);
+  const sign = n < 0 ? "-" : "";
+  if (abs >= 1e9) {
+    const val = abs / 1e9;
+    const str = val >= 100 || Number.isInteger(val) ? Math.round(val).toLocaleString("en-US") : Number(val.toFixed(1)).toLocaleString("en-US");
+    return `${sign}${str}B`;
+  }
+  if (abs >= 1e6) {
+    const val = abs / 1e6;
+    const str = Number(val.toFixed(1)).toLocaleString("en-US");
+    return `${sign}${str}M`;
+  }
+  if (abs >= 1e3) {
+    const val = abs / 1e3;
+    const str = Number(val.toFixed(1)).toLocaleString("en-US");
+    return `${sign}${str}K`;
+  }
+  if (abs >= 100) return `${sign}${Math.round(abs).toLocaleString("en-US")}`;
+  return `${sign}${Number(abs.toFixed(2)).toLocaleString("en-US")}`;
+}
+
+export function formatExactNumber(n, { decimals } = {}) {
+  if (!validNumber(n)) return "-";
+  const digits = decimals ?? (Math.abs(n) >= 100 ? 0 : Math.abs(n) >= 1 ? 2 : 4);
+  return Number(n).toLocaleString("en-US", {
+    minimumFractionDigits: decimals ?? 0,
+    maximumFractionDigits: digits,
+  });
+}
+
+export function unitSuffix(unit) {
+  if (unit === "toman") return " T";
+  if (unit === "usd") return " $";
+  if (unit === "pt") return " pt";
+  return "";
+}
+
+export function formatPriceCell(snap, lang = "fa", { compact = false } = {}) {
+  if (!snap || !validNumber(snap.price)) return "-";
+  const num = compact ? formatCompactNumber(snap.price) : formatExactNumber(snap.price);
+  return `${num}${unitSuffix(snap.unit, lang)}`;
+}
+
+function formatDiffCell(snap, stepKey, lang = "en") {
+  const pct = snap?.[stepKey];
+  if (!validNumber(pct)) return "-";
+  const sign = pct > 0 ? "+" : "";
+  const pctStr = `${sign}${pct.toFixed(1)}%`;
+
+  if (snap.cat === "stock" && validNumber(snap.mcapRef)) {
+    const mcapDelta = snap.mcapRef * (pct / 100);
+    const mcapStr = `${mcapDelta >= 0 ? "+" : ""}${formatCompactNumber(mcapDelta)}${unitSuffix(snap.mcapUnit || "usd", lang)}`;
+    return `${pctStr} (${mcapStr})`;
+  }
+
+  const delta = deltaFromPct(snap.price, pct);
+  if (!validNumber(delta)) return pctStr;
+  const deltaStr = `${delta >= 0 ? "+" : ""}${formatCompactNumber(delta)}${unitSuffix(snap.unit, lang)}`;
+  return `${pctStr} (${deltaStr})`;
+}
+
+export function formatPriceTables(snaps, nowMs, { lang = "fa", showDiffs = false, catId = null, replyTo = null } = {}) {
+  const byCat = new Map();
+  for (const snap of snaps) {
+    if (!validNumber(snap?.price)) continue;
+    if (!byCat.has(snap.cat)) byCat.set(snap.cat, []);
+    byCat.get(snap.cat).push(snap);
+  }
+
+  const order = catId ? [CATEGORY_BY_ID.get(catId)].filter(Boolean) : PRICE_CATEGORIES.filter((c) => byCat.has(c.id));
+  const rtl = lang === "fa";
+  const specs = [];
+
+  for (const cat of order) {
+    const list = byCat.get(cat.id) || [];
+    if (list.length === 0) continue;
+
+    if (!showDiffs) {
+      const headers = rtl ? ["نام", "قیمت", "منبع", "زمان"] : ["Name", "Price", "Src", "Time"];
+      const rows = list.map((s) => [
+        escapeHtml(rtl ? s.fa : s.en),
+        escapeHtml(formatPriceCell(s, lang)),
+        escapeHtml(SOURCES[s.source]?.short || s.source || "-"),
+        escapeHtml(s.time || "-"),
+      ]);
+      specs.push(tableSpec({ title: "", headers, rows, rtl, replyTo: specs.length === 0 ? replyTo : null }));
+    } else {
+      const headers = [
+        rtl ? "نام" : "Name",
+        rtl ? "قیمت" : "Price",
+        ...PRICE_DIFF_STEPS.map((st) => st.label),
+        rtl ? "منبع" : "Src",
+      ];
+      const rows = list.map((s) => [
+        escapeHtml(rtl ? s.fa : s.en),
+        escapeHtml(formatPriceCell(s, lang)),
+        ...PRICE_DIFF_STEPS.map((st) => escapeHtml(formatDiffCell(s, st.key, lang))),
+        escapeHtml(SOURCES[s.source]?.short || s.source || "-"),
+      ]);
+      specs.push(tableSpec({ title: "", headers, rows, rtl, replyTo: specs.length === 0 ? replyTo : null }));
+    }
+  }
+
+  return specs;
+}
+
+export function buildPriceDashboardPayload(snaps, nowMs, { lang = "en", theme = "dark" } = {}) {
+  const byId = new Map(snaps.map((s) => [s.id, s]));
+  const pickIds = (ids) => ids.map((id) => byId.get(id)).filter((s) => s && validNumber(s.price));
+
+  const formatTile = (s) => ({
+    id: s.id,
+    name: lang === "fa" ? s.fa : s.en,
+    short: s.id.toUpperCase(),
+    price: formatPriceCell(s, lang, { compact: s.price >= 1_000_000 }),
+    exactPrice: formatPriceCell(s, lang, { compact: false }),
+    source: SOURCES[s.source]?.short || s.source || "",
+    d1h: validNumber(s.d1h) ? Number(s.d1h.toFixed(2)) : null,
+    d24h: validNumber(s.d24h) ? Number(s.d24h.toFixed(2)) : null,
+    d7d: validNumber(s.d7d) ? Number(s.d7d.toFixed(2)) : null,
+    d1m: validNumber(s.d1m) ? Number(s.d1m.toFixed(2)) : null,
+    d1y: validNumber(s.d1y) ? Number(s.d1y.toFixed(2)) : null,
+    delta24Text: formatDiffCell(s, "d24h", lang),
+  });
+
+  const sections = [
+    { title: lang === "fa" ? "ارز و یورو" : "Currencies", items: pickIds(["usd", "eur", "gbp", "cny", "nimausd", "sanadusd"]).map(formatTile) },
+    { title: lang === "fa" ? "طلا و سکه" : "Gold & Coins", items: pickIds(["gold18", "gold24", "coin_emami", "coin_bahar", "coin_nim", "coin_rob", "coin_gerami", "oz"]).map(formatTile) },
+    { title: lang === "fa" ? "رمزارز" : "Crypto", items: pickIds(["usdt", "usdc", "btc", "eth", "bnb", "sol"]).map(formatTile) },
+    { title: lang === "fa" ? "نفت و انرژی" : "Energy", items: pickIds(["brent", "wti"]).map(formatTile) },
+    { title: lang === "fa" ? "بورس ایران و جهان" : "Stock Markets", items: pickIds(["tedpix", "spx", "ndx", "dji"]).map(formatTile) },
+  ].filter((sec) => sec.items.length > 0);
+
+  return {
+    theme,
+    lang,
+    title: lang === "fa" ? "داشبورد لحظه‌ای بازار" : "Market Pulse Dashboard",
+    subtitle: tehranStamp(nowMs, lang),
+    sections,
+  };
+}
+
+export function formatAlertNotification(events, _nowMs, { lang = "fa" } = {}) {
+  const rtl = lang === "fa";
+  const headers = rtl ? ["هشدار قیمت", "قیمت", "تغییر", "درصد", "قیمت قبلی"] : ["Price alert", "Price", "Change", "%", "Before"];
+  const rows = events.map((ev) => {
+    const name = `<b>${escapeHtml(rtl ? ev.fa : ev.en)}</b>`;
+    const price = ev.snap?.price;
+    const prev = validNumber(ev.prevPrice) ? ev.prevPrice : price;
+    const diff = validNumber(price) && validNumber(prev) ? price - prev : 0;
+    const pct = validNumber(prev) && prev > 0 ? (diff / prev) * 100 : 0;
+    const suffix = unitSuffix(ev.snap?.unit, lang);
+    const diffStr =
+      ev.stepKind === "mcap" && validNumber(ev.mcapDelta)
+        ? `${ev.mcapDelta < 0 ? "" : "+"}${formatCompactNumber(ev.mcapDelta)}${unitSuffix(ev.snap?.mcapUnit || "usd", lang)}`
+        : `${diff < 0 ? "-" : "+"}${formatExactNumber(Math.abs(diff))}${suffix}`;
+    const pctStr = `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
+    const prevStr = `${formatExactNumber(prev)}${suffix}`;
+    return [name, escapeHtml(formatPriceCell(ev.snap, lang)), escapeHtml(diffStr), escapeHtml(pctStr), escapeHtml(prevStr)];
+  });
+  return tableSpec({ title: "", headers, rows, rtl });
+}
+
+export function formatTargetAlertNotification(events, _nowMs, { lang = "fa" } = {}) {
+  const rtl = lang === "fa";
+  const headers = rtl ? ["هشدار هدف", "قیمت", "هدف"] : ["Target alert", "Price", "Target"];
+  const rows = events.map((ev) => {
+    const icon = ev.dir === "above" ? "🔺" : "🔻";
+    const name = `${icon} <b>${escapeHtml(rtl ? ev.fa : ev.en)}</b>`;
+    const val = escapeHtml(formatPriceCell(ev.snap, lang));
+    const goal = `${ev.dir === "above" ? "≥" : "≤"} ${formatExactNumber(ev.target)}${unitSuffix(ev.snap?.unit, lang)}`;
+    return [name, val, escapeHtml(goal)];
+  });
+  return tableSpec({ title: "", headers, rows, rtl });
+}

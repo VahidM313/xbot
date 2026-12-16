@@ -1,0 +1,29 @@
+{
+  "name": "xbot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:test": "wrangler dev --env-file .dev.vars.test --test-scheduled",
+    "bot:local": "bun --env-file=.dev.vars.test scripts/local-bot.js",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "kv:create": "wrangler kv namespace create GROUP_SETTINGS",
+    "secret:new": "bun scripts/new-secret.js",
+    "telegraph:new": "bun scripts/telegraph-token.js",
+    "secrets:push": "bun scripts/push-secrets.js",
+    "slave:deploy": "bun scripts/deploy-slave.js",
+    "webhook:set": "bun --env-file=.dev.vars scripts/set-webhook.js",
+    "webhook:info": "bun --env-file=.dev.vars scripts/set-webhook.js info",
+    "commands:set": "bun --env-file=.dev.vars scripts/set-commands.js",
+    "test": "bun test",
+    "fonts:fetch": "bun scripts/fetch-fonts.js",
+    "postinstall": "bun scripts/fetch-fonts.js"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}

@@ -1,0 +1,185 @@
+import { GENERIC_USER_AGENT, PROXY_COOLDOWN_MS, PROXY_FAILURE_THRESHOLD, PROXY_TIMEOUT_MS, config } from "./config.js";
+
+export function envFlag(value, defaultValue) {
+  if (value === undefined || value === null || value === "") return defaultValue;
+  return !["0", "false", "off", "no"].includes(String(value).trim().toLowerCase());
+}
+
+export function truncateText(text, maxChars) {
+  const str = String(text ?? "");
+  return str.length > maxChars ? `${str.slice(0, maxChars).trim()}...` : str;
+}
+
+export function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function decodeHtmlEntities(str) {
+  return String(str ?? "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;|&#x0*27;/gi, "'")
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)));
+}
+
+export function formatCount(n) {
+  if (typeof n !== "number" || Number.isNaN(n)) return null;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  return String(n);
+}
+
+function nodeDate(node) {
+  if (!node) return null;
+  const rawTs = node.created_timestamp ?? node.created_utc;
+  let date = null;
+  if (typeof rawTs === "number" && !Number.isNaN(rawTs)) {
+    date = new Date(rawTs > 1e12 ? rawTs : rawTs * 1000);
+  } else if (node.created_at) {
+    date = new Date(node.created_at);
+  }
+  return date && !Number.isNaN(date.getTime()) ? date : null;
+}
+
+// Persian posts get the Jalali calendar, everything else Gregorian.
+function calendarFor(node) {
+  return String(node?.lang || "").toLowerCase().split(/[-_]/)[0] === "fa" ? "persian" : "gregory";
+}
+
+function dateParts(date, calendar) {
+  const parts = new Intl.DateTimeFormat(`en-US-u-ca-${calendar}`, {
+    timeZone: config.timezone,
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type) => parts.find((p) => p.type === type)?.value || "";
+  return {
+    year: get("year"),
+    month: get("month"),
+    day: get("day"),
+    hour: get("hour") === "24" ? "00" : get("hour"),
+    minute: get("minute"),
+  };
+}
+
+// Full date with the year and time, e.g. "5 Dec, 2026 · 13:57" or "14 Azar, 1405 · 09:10".
+// Times are always in config.timezone (Tehran by default).
+// numeric: true gives the compact numeric form ("2026/12/05 13:57") for logs.
+export function formatDateTime(node, { calendar = calendarFor(node), numeric = false } = {}) {
+  const date = nodeDate(node);
+  if (!date) return "";
+
+  try {
+    const p = dateParts(date, calendar);
+    if (numeric) {
+      const digits = new Intl.DateTimeFormat(`en-US-u-ca-${calendar}`, {
+        timeZone: config.timezone,
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(date);
+      const get = (type) => digits.find((x) => x.type === type)?.value || "";
+      return `${p.year}/${get("month")}/${get("day")} ${p.hour}:${p.minute}`;
+    }
+    return `${p.day} ${p.month}, ${p.year} · ${p.hour}:${p.minute}`;
+  } catch {
+    return date.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+  }
+}
+
+// options.signal, if given, also cancels the request (and reading its body) when aborted.
+export async function fetchWithTimeout(url, options = {}, timeoutMs = PROXY_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const outer = options.signal;
+  if (outer) {
+    if (outer.aborted) controller.abort();
+    else outer.addEventListener("abort", () => controller.abort(), { once: true });
+  }
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Closes a response whose body will not be read. A Worker may hold only 6 connections open
+// at once, and an unread body keeps its connection open, so later requests would wait.
+export function discardBody(res) {
+  try {
+    res?.body?.cancel().catch(() => {});
+  } catch {
+    // already read or locked
+  }
+}
+
+export async function fetchJson(url, headers = {}) {
+  try {
+    const res = await fetchWithTimeout(url, {
+      headers: {
+        "User-Agent": GENERIC_USER_AGENT,
+        "Accept": "application/json",
+        ...headers,
+      },
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+
+// Hosts that keep failing (5xx, 403, 429, timeouts) are skipped for a cooldown period so
+// dead mirrors don't cost a request and a timeout on every link.
+const proxyHealth = new Map();
+
+function isProxyHealthy(host) {
+  const h = proxyHealth.get(host);
+  return !h || Date.now() >= h.skipUntil;
+}
+
+export function recordProxyResult(host, ok) {
+  if (ok) {
+    proxyHealth.delete(host);
+    return;
+  }
+  const h = proxyHealth.get(host) || { failures: 0, skipUntil: 0 };
+  h.failures += 1;
+  if (h.failures >= PROXY_FAILURE_THRESHOLD) {
+    h.skipUntil = Date.now() + PROXY_COOLDOWN_MS;
+    h.failures = 0;
+  }
+  proxyHealth.set(host, h);
+}
+
+export function isProxyFailureStatus(status) {
+  return status >= 500 || status === 403 || status === 429;
+}
+
+export function pickHealthyProxies(hosts) {
+  const healthy = hosts.filter(isProxyHealthy);
+  return healthy.length > 0 ? healthy : hosts;
+}
+
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function logError(context, err) {
+  console.error(`[xbot] ${context}:`, err?.stack || err?.message || err);
+}
+
+export function envPositiveInt(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}

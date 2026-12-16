@@ -1,0 +1,78 @@
+# Copy to .dev.vars for local testing with `bun run dev` and for `bun run webhook:set`.
+# On Cloudflare, set the secrets with `bunx wrangler secret put <NAME>`.
+
+# --- Required ---
+BOT_TOKEN=
+# Generate one with `bun run secret:new`. The worker rejects every update that doesn't carry
+# it, so set it on the worker AND register it with `bun run webhook:set`.
+WEBHOOK_SECRET=
+# Only used by scripts/set-webhook.js: the URL `bun run deploy` prints at the end,
+# e.g. https://xbot.<your-subdomain>.workers.dev
+WEBHOOK_URL=
+
+# --- Recommended ---
+# Bot username without @, so /insta@OtherBot in shared groups is ignored.
+BOT_USERNAME=
+# Your Telegram user id: the bot owner. Receives join/leave and trigger logs, may always use
+# every command, and alone manages channels, /guard and /priv.
+OWNER_CHAT_ID=
+# Reddit blocks most unauthenticated requests from Cloudflare IPs; create a "script" app at
+# https://www.reddit.com/prefs/apps and fill these in.
+REDDIT_CLIENT_ID=
+REDDIT_CLIENT_SECRET=
+# Optional: fixed Telegraph account for X Article Instant View pages (otherwise one is
+# created once and stored in KV).
+TELEGRAPH_TOKEN=
+
+# --- Optional behaviour (non-secret; can also go in [vars] in wrangler.toml) ---
+# Send the owner a log line every time the bot is triggered (true/false). Default: true.
+NOTIFY_TRIGGERS=true
+# Command spam limit: more than COMMAND_LIMIT commands from one person within COMMAND_WINDOW_S
+# seconds blocks their commands for COMMAND_BLOCK_MINUTES (they are told once). A chat gets at
+# most COMMAND_CHAT_LIMIT answers per window. The owner is never limited.
+# Defaults: 5, 60, 60, 10.
+COMMAND_LIMIT=5
+COMMAND_WINDOW_S=60
+COMMAND_BLOCK_MINUTES=60
+COMMAND_CHAT_LIMIT=10
+# Also store processed update ids in KV (one KV write per link message) for stronger
+# protection against Telegram redeliveries. Default: false (in-memory only).
+DEDUPE_KV=false
+# Time zone for post times. Default: Asia/Tehran. The calendar follows the post's language
+# (Persian -> Jalali, everything else -> Gregorian), e.g. "5 Dec, 2026 · 13:57". Shown only on channel posts.
+DISPLAY_TIMEZONE=Asia/Tehran
+# X posts in other languages are shown translated to this language, under an italic
+# "Translated from ...:" line. Default: en. Use "off" to disable.
+TRANSLATE_TO=en
+# Comma-separated languages never translated (the TRANSLATE_TO language is always skipped).
+# Default: fa
+TRANSLATE_SKIP_LANGS=fa
+# Following X accounts: the cron runs every minute (every 5 minutes without the D1 database).
+# Comma-separated Instagram mirror hosts, tried in parallel. Empty = built-in list.
+IG_PROXIES=
+# Optional custom icons and X badge emoji IDs (comma-separated k=v pairs or JSON).
+# e.g. PLATFORM_ICONS=x=𝕏,ig=📷,reddit=🤖
+PLATFORM_ICONS=
+X_BADGE_EMOJI_IDS=
+# Local worker URL used only by `bun run bot:local` (with .dev.vars.test). Default: http://127.0.0.1:8787/
+# LOCAL_URL=http://127.0.0.1:8787/
+# Reddit asks for <platform>:<app id>:<version> (by /u/<your reddit username>).
+REDDIT_USER_AGENT=
+# For the owner's /usage (Cloudflare use against the free plan): the account id
+# (bunx wrangler whoami) and an API token with "Account Analytics: Read".
+# "bun run secrets:push" uploads them with the rest: the live bot can only read secrets on Cloudflare.
+CF_ACCOUNT_ID=
+CF_API_TOKEN=
+# For /img & price dashboard: the Vercel slave (project xbot). `bun run slave:deploy` fills
+# in both: the address of its /api/card, and the secret only the bot knows.
+RENDER_URL=
+RENDER_SECRET=
+# The same project also does the heavy work (followed feeds, silent videos, Instagram, big
+# uploads) at /api/work, found from RENDER_URL; the worker does it itself when Vercel fails.
+# OFFLOAD=off keeps it all on Cloudflare; OFFLOAD_URL sets another address.
+OFFLOAD=
+OFFLOAD_URL=
+# For /usage's Vercel table (the renderer's Hobby plan use): a token from vercel.com/account/tokens
+# and the team id (.vercel/project.json, "orgId"; bun run slave:deploy fills it in).
+VERCEL_TOKEN=
+VERCEL_TEAM_ID=
