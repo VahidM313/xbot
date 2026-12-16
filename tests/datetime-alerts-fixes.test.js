@@ -386,17 +386,17 @@ describe("/date, /cvt, /cvtt, /cvdt, /cvdti, negative-top /time sorting, and leg
 
     const msg = { chat: { id: 10, type: "private" }, from: { id: 999 }, message_id: 1 };
     await handleAlertCommand(env, msg, ["add", "spx", "500B"]);
-    expect(sent.at(-1).rich_message?.html || sent.at(-1).text).toContain("500B");
+    expect(sent.at(-1).rich_message?.html || sent.at(-1).text).toContain("500 B$");
 
     await runPrices(env, 1000); // anchors S&P 500 at 7000 pt ($50T cap)
     sent.length = 0;
 
-    // 1% drop = -500B $ loss -> 6930 pt should trigger notification with -500B $
+    // 1% drop = -500B $ loss -> 6930 pt should trigger notification with -500 B$
     spxClose = 6930;
     await runPrices(env, 5 * 3600 * 1000);
     expect(sent.length).toBe(1);
     const html = sent[0].rich_message.html;
-    expect(html).toContain("-500B $");
+    expect(html).toContain("-500 B$");
     expect(html).toContain("-1.00%");
     expect(html).toContain("7,000 pt");
   });

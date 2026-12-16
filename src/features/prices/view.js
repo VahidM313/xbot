@@ -3,27 +3,40 @@ import { replyTextSpec, tableSpec } from "../../platforms/telegram/message.js";
 import { CATEGORY_BY_ID, PRICE_CATEGORIES, SOURCES } from "./catalog.js";
 import { PRICE_DIFF_STEPS, deltaFromPct, tehranStamp, validNumber } from "./time.js";
 
-export function formatCompactNumber(n) {
-  if (!validNumber(n)) return "-";
+function formatCompactParts(n) {
+  if (!validNumber(n)) return null;
   const abs = Math.abs(n);
   const sign = n < 0 ? "-" : "";
   if (abs >= 1e9) {
     const val = abs / 1e9;
     const str = val >= 100 || Number.isInteger(val) ? Math.round(val).toLocaleString("en-US") : Number(val.toFixed(1)).toLocaleString("en-US");
-    return `${sign}${str}B`;
+    return { num: `${sign}${str}`, mag: "B" };
   }
   if (abs >= 1e6) {
     const val = abs / 1e6;
-    const str = Number(val.toFixed(1)).toLocaleString("en-US");
-    return `${sign}${str}M`;
+    return { num: `${sign}${Number(val.toFixed(1)).toLocaleString("en-US")}`, mag: "M" };
   }
   if (abs >= 1e3) {
     const val = abs / 1e3;
-    const str = Number(val.toFixed(1)).toLocaleString("en-US");
-    return `${sign}${str}K`;
+    return { num: `${sign}${Number(val.toFixed(1)).toLocaleString("en-US")}`, mag: "K" };
   }
-  if (abs >= 100) return `${sign}${Math.round(abs).toLocaleString("en-US")}`;
-  return `${sign}${Number(abs.toFixed(2)).toLocaleString("en-US")}`;
+  if (abs >= 100) return { num: `${sign}${Math.round(abs).toLocaleString("en-US")}`, mag: "" };
+  return { num: `${sign}${Number(abs.toFixed(2)).toLocaleString("en-US")}`, mag: "" };
+}
+
+export function formatCompactNumber(n) {
+  const parts = formatCompactParts(n);
+  return parts ? `${parts.num}${parts.mag}` : "-";
+}
+
+export function formatCompactWithUnit(n, unit, lang = "en") {
+  const parts = formatCompactParts(n);
+  if (!parts) return "-";
+  const { num, mag } = parts;
+  if (!mag) return `${num}${unitSuffix(unit, lang)}`;
+  if (unit === "toman" && lang === "fa") return `${num} ${mag} تومان`;
+  const sym = unitSuffix(unit, lang).trim();
+  return sym ? `${num} ${mag}${sym}` : `${num}${mag}`;
 }
 
 export function formatExactNumber(n, { decimals } = {}) {
@@ -46,24 +59,22 @@ export function unitSuffix(unit, lang = "en") {
 
 export function formatMcapSuffix(snap, lang = "fa") {
   if (!snap || !validNumber(snap.mcap) || snap.mcap <= 0) return "";
-  return `${formatCompactNumber(snap.mcap)}${unitSuffix(snap.mcapUnit || "usd", lang)}`;
+  return formatCompactWithUnit(snap.mcap, snap.mcapUnit || "usd", lang);
 }
 
-export function formatPriceCell(snap, lang = "fa", { compact = false, showMcap = true } = {}) {
+export function formatPriceCell(snap, lang = "fa", { compact = false, showMcap = false } = {}) {
   if (!snap || !validNumber(snap.price)) return "-";
   const num = compact ? formatCompactNumber(snap.price) : formatExactNumber(snap.price);
   const base = `${num}${unitSuffix(snap.unit, lang)}`;
   const mcapText = showMcap ? formatMcapSuffix(snap, lang) : "";
   if (!mcapText) return base;
-  if (lang !== "fa") return `${base} (${mcapText})`;
+  if (lang !== "fa") return `${base} · ${mcapText}`;
   const baseRtl = RTL_CHAR_RE.test(base);
   const mcapRtl = RTL_CHAR_RE.test(mcapText);
-  if (!baseRtl && !mcapRtl) return `${base} (${mcapText})`;
+  if (!baseRtl && !mcapRtl) return `${base} · ${mcapText}`;
   const safeBase = baseRtl ? base : `\u200E${base}\u200E`;
-  const safeMcap = mcapRtl
-    ? `(\u200E${formatCompactNumber(snap.mcap)}\u200E${unitSuffix(snap.mcapUnit || "usd", lang)})`
-    : `\u200E(${mcapText})\u200E`;
-  return `${safeBase} ${safeMcap}`;
+  const safeMcap = mcapRtl ? mcapText : `\u200E${mcapText}\u200E`;
+  return `${safeBase} \u200F· ${safeMcap}`;
 }
 
 function formatDiffCell(snap, stepKey, lang = "en") {
@@ -74,14 +85,14 @@ function formatDiffCell(snap, stepKey, lang = "en") {
 
   if (snap.cat === "stock" && validNumber(snap.mcapRef)) {
     const mcapDelta = snap.mcapRef * (pct / 100);
-    const mcapStr = `${mcapDelta >= 0 ? "+" : ""}${formatCompactNumber(mcapDelta)}${unitSuffix(snap.mcapUnit || "usd", lang)}`;
-    return `${pctStr} (${mcapStr})`;
+    const mcapStr = `${mcapDelta >= 0 ? "+" : ""}${formatCompactWithUnit(mcapDelta, snap.mcapUnit || "usd", lang)}`;
+    return `${pctStr} · ${mcapStr}`;
   }
 
   const delta = deltaFromPct(snap.price, pct);
   if (!validNumber(delta)) return pctStr;
-  const deltaStr = `${delta >= 0 ? "+" : ""}${formatCompactNumber(delta)}${unitSuffix(snap.unit, lang)}`;
-  return `${pctStr} (${deltaStr})`;
+  const deltaStr = `${delta >= 0 ? "+" : ""}${formatCompactWithUnit(delta, snap.unit, lang)}`;
+  return `${pctStr} · ${deltaStr}`;
 }
 
 export function formatPriceTables(snaps, nowMs, { lang = "fa", showDiffs = false, catId = null, replyTo = null } = {}) {
@@ -100,25 +111,40 @@ export function formatPriceTables(snaps, nowMs, { lang = "fa", showDiffs = false
     const list = byCat.get(cat.id) || [];
     if (list.length === 0) continue;
 
+    const isStock = cat.id === "stock";
     if (!showDiffs) {
-      const headers = rtl ? ["نام", "قیمت", "منبع", "زمان"] : ["Name", "Price", "Src", "Time"];
-      const rows = list.map((s) => [
-        escapeHtml(rtl ? s.fa : s.en),
-        escapeHtml(formatPriceCell(s, lang)),
-        escapeHtml(SOURCES[s.source]?.short || s.source || "-"),
-        escapeHtml(s.time || "-"),
-      ]);
+      const headers = isStock
+        ? (rtl ? ["نام", "شاخص", "ارزش بازار", "منبع", "زمان"] : ["Name", "Index", "Market Cap", "Src", "Time"])
+        : (rtl ? ["نام", "قیمت", "منبع", "زمان"] : ["Name", "Price", "Src", "Time"]);
+      const rows = list.map((s) =>
+        isStock
+          ? [
+              escapeHtml(rtl ? s.fa : s.en),
+              escapeHtml(formatPriceCell(s, lang, { showMcap: false })),
+              escapeHtml(formatMcapSuffix(s, lang) || "-"),
+              escapeHtml(SOURCES[s.source]?.short || s.source || "-"),
+              escapeHtml(s.time || "-"),
+            ]
+          : [
+              escapeHtml(rtl ? s.fa : s.en),
+              escapeHtml(formatPriceCell(s, lang)),
+              escapeHtml(SOURCES[s.source]?.short || s.source || "-"),
+              escapeHtml(s.time || "-"),
+            ]
+      );
       specs.push(tableSpec({ title: "", headers, rows, rtl, replyTo: specs.length === 0 ? replyTo : null }));
     } else {
       const headers = [
         rtl ? "نام" : "Name",
-        rtl ? "قیمت" : "Price",
+        ...(isStock ? [rtl ? "شاخص" : "Index", rtl ? "ارزش بازار" : "Market Cap"] : [rtl ? "قیمت" : "Price"]),
         ...PRICE_DIFF_STEPS.map((st) => st.label),
         rtl ? "منبع" : "Src",
       ];
       const rows = list.map((s) => [
         escapeHtml(rtl ? s.fa : s.en),
-        escapeHtml(formatPriceCell(s, lang)),
+        ...(isStock
+          ? [escapeHtml(formatPriceCell(s, lang, { showMcap: false })), escapeHtml(formatMcapSuffix(s, lang) || "-")]
+          : [escapeHtml(formatPriceCell(s, lang))]),
         ...PRICE_DIFF_STEPS.map((st) => escapeHtml(formatDiffCell(s, st.key, lang))),
         escapeHtml(SOURCES[s.source]?.short || s.source || "-"),
       ]);
@@ -177,7 +203,7 @@ export function formatAlertNotification(events, _nowMs, { lang = "fa" } = {}) {
     const suffix = unitSuffix(ev.snap?.unit, lang);
     const diffStr =
       ev.stepKind === "mcap" && validNumber(ev.mcapDelta)
-        ? `${ev.mcapDelta < 0 ? "" : "+"}${formatCompactNumber(ev.mcapDelta)}${unitSuffix(ev.snap?.mcapUnit || "usd", lang)}`
+        ? `${ev.mcapDelta < 0 ? "" : "+"}${formatCompactWithUnit(ev.mcapDelta, ev.snap?.mcapUnit || "usd", lang)}`
         : `${diff < 0 ? "-" : "+"}${formatExactNumber(Math.abs(diff))}${suffix}`;
     const pctStr = `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
     const prevStr = `${formatExactNumber(prev)}${suffix}`;

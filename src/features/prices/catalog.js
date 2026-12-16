@@ -60,14 +60,14 @@ export const PRICE_ITEMS = [
   {
     id: "tedpix",
     cat: "stock",
-    fa: "شاخص کل بورس",
+    fa: "بورس تهران",
     en: "TEDPIX (Iran)",
     unit: "pt",
     mcapRef: 100_000_000_000_000,
     mcapUnit: "toman",
     sources: { tgju: "bourse" },
     pref: "tgju",
-    aliases: ["bourse", "tse", "بورس", "شاخص کل"],
+    aliases: ["bourse", "tse", "بورس", "شاخص کل", "شاخص کل بورس", "بورس تهران"],
   },
   {
     id: "spx",

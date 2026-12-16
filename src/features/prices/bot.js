@@ -22,6 +22,7 @@ import {
 import {
   formatAlertNotification,
   formatCompactNumber,
+  formatCompactWithUnit,
   formatExactNumber,
   formatPriceCell,
   formatPriceTables,
@@ -246,9 +247,15 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
   const isTab = filterArgs.some((a) => ["tab", "table", "جدول"].includes(a));
   const showDiffs = filterArgs.some((a) => ["diff", "diffs", "chg", "change", "تغییر", "تغییرات"].includes(a));
   const allFlag = forceAll || filterArgs.some((a) => ["all", "همه"].includes(a));
+  const queryTokens = filterArgs.filter(
+    (a) => !["tab", "table", "جدول", "diff", "diffs", "chg", "change", "تغییر", "تغییرات", "all", "همه"].includes(a)
+  );
+  const joinedQuery = queryTokens.join(" ");
 
-  const catArg = filterArgs.map(parsePriceCategory).find(Boolean) || null;
-  const itemArg = !catArg ? filterArgs.map(findPriceItem).find(Boolean) : null;
+  const joinedCat = joinedQuery ? parsePriceCategory(joinedQuery) : null;
+  const joinedItem = !joinedCat && joinedQuery ? findPriceItem(joinedQuery) : null;
+  const catArg = joinedCat || (!joinedItem ? queryTokens.map(parsePriceCategory).find(Boolean) : null) || null;
+  const itemArg = joinedItem || (!catArg ? queryTokens.map(findPriceItem).find(Boolean) : null);
 
   const snaps = await getPriceSnapshots(env, nowMs, {
     preferredSrc,
@@ -290,7 +297,7 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
     }
     const rtl = lang === "fa";
     const name = rtl ? snap.fa : snap.en;
-    const priceText = formatPriceCell(snap, lang);
+    const priceText = formatPriceCell(snap, lang, { showMcap: true });
     const hasRtl = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(priceText);
     const safePriceHtml = rtl && !hasRtl ? `\u200E${escapeHtml(priceText)}\u200E` : escapeHtml(priceText);
     const sep = rtl ? " \u200F· " : " · ";
@@ -616,7 +623,7 @@ function parseAlertStep(raw, item) {
     return {
       stepKind: "mcap",
       stepVal,
-      label: `${formatCompactNumber(stepVal)}${unitSuffix(item.mcapUnit || "usd")}`,
+      label: formatCompactWithUnit(stepVal, item.mcapUnit || "usd"),
     };
   }
 
@@ -739,7 +746,7 @@ export async function handleAlertCommand(env, message, args = []) {
     const ruleStr =
       a.kind === "step"
         ? a.stepKind === "mcap"
-          ? `±${formatCompactNumber(a.stepVal)}${unitSuffix(item?.mcapUnit || "usd")}`
+          ? `±${formatCompactWithUnit(a.stepVal, item?.mcapUnit || "usd")}`
           : `±${a.stepVal}${a.stepKind === "pct" ? "%" : ""}`
         : `${a.dir === "above" ? "≥" : "≤"} ${formatExactNumber(a.target)}`;
     lines.push(`• <code>${escapeHtml(a.id)}</code> · <b>${escapeHtml(item?.en || a.itemId)}</b> ${ruleStr}`);
