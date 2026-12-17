@@ -2,7 +2,7 @@ import { config } from "../../config.js";
 import { chatRepo, priceRepo } from "../../data/repos.js";
 import { offload, offloadAvailable } from "../../slave/client.js";
 import { escapeHtml } from "../../util.js";
-import { messageDestination } from "../../platforms/telegram/client.js";
+import { messageDestination, recordSentMessages } from "../../platforms/telegram/client.js";
 import { replyTextSpec, tableSpec } from "../../platforms/telegram/message.js";
 import { sendMessageSpec } from "../../platforms/telegram/render.js";
 import { getCommandHelpLines } from "../../commands/help.js";
@@ -883,14 +883,17 @@ export async function runPrices(env, nowMs = Date.now()) {
     const lang = (await chatRepo.getLang(env, chatId)) || "fa";
     const stepEvents = events.filter((e) => e.kind === "step");
     const targetEvents = events.filter((e) => e.kind !== "step");
-    if (stepEvents.length > 0) {
-      const id = await sendMessageSpec(env, chatId, formatAlertNotification(stepEvents, nowMs, { lang }));
-      if (id) sentAlerts++;
-    }
-    if (targetEvents.length > 0) {
-      const id = await sendMessageSpec(env, chatId, formatTargetAlertNotification(targetEvents, nowMs, { lang }));
-      if (id) sentAlerts++;
-    }
+    const sentIds = await recordSentMessages(chatId, async () => {
+      if (stepEvents.length > 0) {
+        const id = await sendMessageSpec(env, chatId, formatAlertNotification(stepEvents, nowMs, { lang }));
+        if (id) sentAlerts++;
+      }
+      if (targetEvents.length > 0) {
+        const id = await sendMessageSpec(env, chatId, formatTargetAlertNotification(targetEvents, nowMs, { lang }));
+        if (id) sentAlerts++;
+      }
+    });
+    if (sentIds.length) await chatRepo.rememberRmIds(env, chatId, sentIds).catch(() => {});
   }
 
   // 6h fixed routine notifications: 00:00, 06:00, 12:00, 18:00 Tehran time (as tables)
@@ -927,7 +930,11 @@ export async function runPrices(env, nowMs = Date.now()) {
     );
     const chatSnaps = hasSrc ? await getPriceSnapshots(env, nowMs, { priceSources }) : snaps;
     const filtered = chatSnaps.filter((s) => DEFAULT_MAIN_CATEGORIES.includes(s.cat));
-    const id = await sendPriceTablesTo(env, dest, filtered, nowMs, { lang, showDiffs: false });
+    let id = null;
+    const sentIds = await recordSentMessages(chatId, async () => {
+      id = await sendPriceTablesTo(env, dest, filtered, nowMs, { lang, showDiffs: false });
+    });
+    if (sentIds.length) await chatRepo.rememberRmIds(env, chatId, sentIds).catch(() => {});
     if (id) {
       sentRoutines++;
       nextRoutines[chatId] = { ...r, ...(slotId ? { lastSlot: slotId } : {}), lastDay: today, lastSentAt: nowMs };

@@ -114,6 +114,29 @@ describe("data/repos", () => {
     await globalRepo.setGuard(env, false);
     expect(await globalRepo.isGuardOn(env)).toBe(false);
   });
+
+  test("chatRepo tracks multi-response rm history for /del <count> and /del last without cross-env leakage", async () => {
+    const env1 = { GROUP_SETTINGS: createMemoryKV(), DB: createFakeD1() };
+    const env2 = { GROUP_SETTINGS: createMemoryKV(), DB: createFakeD1() };
+
+    await chatRepo.rememberRmIds(env1, -100, [10]);
+    await chatRepo.rememberRmIds(env1, -100, [11, 12]);
+    await chatRepo.rememberRmIds(env1, -100, [13]);
+    await chatRepo.rememberRmIds(env1, -100, [14, 15]);
+
+    expect(await chatRepo.getLastRmIds(env1, -100)).toEqual([14, 15]);
+    expect(await chatRepo.getRecentRmIds(env1, -100, 5)).toEqual([11, 12, 13, 14, 15]);
+    expect(await chatRepo.getRecentRmIds(env2, -100, 5)).toEqual([]);
+
+    await chatRepo.removeRmIds(env1, -100, [14, 15]);
+    expect(await chatRepo.getLastRmIds(env1, -100)).toEqual([]);
+    expect(await chatRepo.getRecentRmIds(env1, -100, 3)).toEqual([11, 12, 13]);
+
+    const bigBatch = Array.from({ length: 120 }, (_, i) => i + 1000);
+    await chatRepo.rememberRmIds(env1, -100, bigBatch);
+    expect(await chatRepo.getRecentRmIds(env1, -100, 100)).toHaveLength(100);
+    expect((await chatRepo.getRecentRmIds(env1, -100, 2))).toEqual([1118, 1119]);
+  });
 });
 
 describe("data/follow-service", () => {

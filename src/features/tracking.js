@@ -1,8 +1,8 @@
 import { MAX_TARGETS_PER_MESSAGE } from "../config.js";
 import { channelSignature, favOf, modeFor, postKinds, typesMatch } from "../data/follow-service.js";
-import { isOwner, trackRepo } from "../data/repos.js";
+import { chatRepo, isOwner, trackRepo } from "../data/repos.js";
 import { offload, offloadAvailable, renderCardBytes } from "../slave/client.js";
-import { buildReplyParameters, tgCall } from "../platforms/telegram/client.js";
+import { buildReplyParameters, recordSentMessages, tgCall } from "../platforms/telegram/client.js";
 import { sendImages } from "../platforms/telegram/media-send.js";
 import { presentX } from "../platforms/telegram/presenters/x.js";
 import { compareIds, fetchOwnPosts, isReplyToOther, snowflakeIdAt, snowflakeTimeS } from "../platforms/x/feed.js";
@@ -298,15 +298,22 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
             }
           : null;
 
-        const id = await deliverTrackedPost(env, dest, {
-          postId: post.id,
-          handle,
-          channel: t.channel,
-          mode,
-          theme,
-          replyMarkup,
-          allowReply: (t.entity.users[handle] || []).includes("rep"),
+        const destChatId = typeof dest === "object" ? dest.chat_id : dest;
+        let id = null;
+        const sentIds = await recordSentMessages(destChatId, async () => {
+          id = await deliverTrackedPost(env, dest, {
+            postId: post.id,
+            handle,
+            channel: t.channel,
+            mode,
+            theme,
+            replyMarkup,
+            allowReply: (t.entity.users[handle] || []).includes("rep"),
+          });
         });
+        if (!t.listName && sentIds.length) {
+          await chatRepo.rememberRmIds(env, destChatId, sentIds).catch(() => {});
+        }
 
         if (id) {
           sent++;

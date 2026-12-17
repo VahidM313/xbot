@@ -32,6 +32,19 @@ export function verifyWebhookSecret(request, env) {
   return { ok: true, status: 200, message: "OK" };
 }
 
+export function isForwardedMessage(message) {
+  if (!message || typeof message !== "object") return false;
+  return Boolean(
+    message.forward_origin ||
+    message.forward_date ||
+    message.forward_from ||
+    message.forward_from_chat ||
+    message.forward_sender_name ||
+    message.forward_from_message_id ||
+    message.is_automatic_forward
+  );
+}
+
 export async function processTelegramUpdate(env, update, ctx = null) {
   if (update?.my_chat_member) {
     if (await isDuplicateUpdate(env, update.update_id)) return;
@@ -52,6 +65,7 @@ export async function processTelegramUpdate(env, update, ctx = null) {
   const message = update?.message;
   const chatId = message?.chat?.id;
   if (!chatId) return;
+  if (isForwardedMessage(message)) return;
 
   const cmd = message.text ? parseCommand(message.text, env?.BOT_USERNAME) : null;
   if (cmd && !LINK_COMMANDS.has(cmd.name)) {

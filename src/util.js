@@ -1,5 +1,11 @@
 import { GENERIC_USER_AGENT, PROXY_COOLDOWN_MS, PROXY_FAILURE_THRESHOLD, PROXY_TIMEOUT_MS, config } from "./config.js";
 
+export function normalizeDigits(str) {
+  return String(str ?? "")
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+}
+
 export function envFlag(value, defaultValue) {
   if (value === undefined || value === null || value === "") return defaultValue;
   return !["0", "false", "off", "no"].includes(String(value).trim().toLowerCase());

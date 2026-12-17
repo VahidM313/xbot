@@ -1,4 +1,5 @@
 import { GUARDED_COMMANDS, chatRepo, globalRepo, isGroupChat, isOwnerMessage, trackRepo } from "../data/repos.js";
+import { normalizeDigits } from "../util.js";
 import { createCommandContext } from "./context.js";
 import { OWNER_ONLY_COMMANDS, getCommandHelpLines, shouldShowCommandHelp } from "./help.js";
 import { COMMAND_NAMES } from "./registry.js";
@@ -46,7 +47,11 @@ const HANDLERS = {
 
 export function parseCommand(text, botUsername = "") {
   const raw = String(text || "").trim();
-  if (!raw.startsWith("/")) return null;
+  if (!raw.startsWith("/")) {
+    const bareDel = raw.match(/^del\s+([0-9۰-۹٠-٩]+)$/i);
+    if (bareDel) return { name: "del", args: [normalizeDigits(bareDel[1])] };
+    return null;
+  }
   const parts = raw.split(/\s+/);
   const head = parts[0].slice(1);
   const atIdx = head.indexOf("@");

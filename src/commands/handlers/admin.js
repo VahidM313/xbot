@@ -26,7 +26,7 @@ export async function handleHelpCommand(ctx) {
     "• <code>/up</code> · Fetch X post with parent context",
     "• <code>/top [n]</code> · Include top N replies in expandable quotes",
     "• <code>/img [dark|dim|light] [up|top]</code> · Render X post card PNG",
-    "• <code>/del [last|links]</code> · Remove bot messages",
+    "• <code>/del [last|N|links]</code> · Remove bot messages",
     "",
     "<b>بازار و تبدیل ارز</b>",
     "• <code>/price</code> · جدول قیمت‌ها (<code>diff</code> برای تغییرات، <code>stock</code> بورس)",

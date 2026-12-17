@@ -83,6 +83,7 @@ export const COMMAND_HELP = {
     "<i>Guarded command in groups (configurable via /perm).</i>",
     "• <code>/del</code> (replying to a bot message) · Delete that bot message silently.",
     "• <code>/del last</code> · Delete all messages sent in the bot's last response in this chat (tracked for 48h).",
+    "• <code>/del &lt;count&gt;</code> (or <code>del &lt;count&gt;</code>) · Delete the last <code>N</code> bot messages in this chat (1–100, tracked for 48h).",
     "• <code>/del &lt;t.me link...&gt;</code> · Delete specific message(s) by Telegram message link (<b>owner only</b>).",
     "",
     "<b>Notes</b>",

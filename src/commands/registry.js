@@ -3,7 +3,7 @@ export const COMMAND_LIST = [
   { name: "up", desc: "Fetch post and parent context" },
   { name: "top", desc: "Fetch post with top replies" },
   { name: "img", desc: "Render X post as an image card" },
-  { name: "del", desc: "Delete bot messages (reply, last, or links)" },
+  { name: "del", desc: "Delete bot messages (reply, last, count, or links)" },
   { name: "list", desc: "Manage chat auto-post X follows" },
   { name: "cfg", desc: "Configure platforms, words, language & routine" },
   { name: "price", desc: "Price tables, /price diff, /price src, single items" },

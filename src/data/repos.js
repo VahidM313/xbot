@@ -7,6 +7,7 @@ const PRIV_KEY_PREFIX = "priv:";
 const CHAT_CFG_PREFIX = "chatcfg:";
 const RM_KEY_PREFIX = "rm:";
 const RM_TTL_S = 48 * 3600;
+const RM_MAX_IDS = 100;
 
 const TRACK_CONFIG_KEY = "track:config";
 const TRACK_SEEN_KEY = "track:seen";
@@ -21,7 +22,40 @@ const PRICE_KEEP_S = 370 * 86400;
 export const GUARDED_COMMANDS = ["list", "cfg", "price", "alert", "del"];
 const LEGACY_PRIV_MAP = { insta: "cfg", rm: "del" };
 
-const lastRmCache = new Map();
+const rmCaches = new WeakMap();
+const fallbackRmCache = new Map();
+
+function rmCacheFor(env) {
+  const keyObj = env?.DB || env?.GROUP_SETTINGS;
+  if (!keyObj || typeof keyObj !== "object") return fallbackRmCache;
+  if (!rmCaches.has(keyObj)) rmCaches.set(keyObj, new Map());
+  return rmCaches.get(keyObj);
+}
+
+function cleanRmIdList(list) {
+  return (Array.isArray(list) ? list : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+}
+
+function normalizeRmState(raw) {
+  if (Array.isArray(raw)) {
+    const ids = cleanRmIdList(raw).slice(-RM_MAX_IDS);
+    return { ids, last: ids };
+  }
+  if (raw && typeof raw === "object") {
+    return {
+      ids: cleanRmIdList(raw.ids).slice(-RM_MAX_IDS),
+      last: cleanRmIdList(raw.last),
+    };
+  }
+  return { ids: [], last: [] };
+}
+
+function cacheRmState(env, key, state) {
+  const cache = rmCacheFor(env);
+  cache.delete(key);
+  cache.set(key, state);
+  if (cache.size > 1000) cache.delete(cache.keys().next().value);
+}
 
 export function isOwner(env, userId) {
   return Boolean(env?.OWNER_CHAT_ID) && String(env.OWNER_CHAT_ID) === String(userId);
@@ -215,26 +249,59 @@ export const chatRepo = {
     return !message.sender_chat && privilegeKeys(message.from).some((k) => users.get(k)?.has(cmd));
   },
 
-  async rememberRmIds(env, chatId, ids) {
-    if (!ids?.length) return;
+  async getRmState(env, chatId) {
     const key = String(chatId);
-    lastRmCache.delete(key);
-    lastRmCache.set(key, ids);
-    if (lastRmCache.size > 1000) lastRmCache.delete(lastRmCache.keys().next().value);
-    await statePutJson(env, `${RM_KEY_PREFIX}${key}`, ids, { ttl: RM_TTL_S }).catch(() => {});
+    const cache = rmCacheFor(env);
+    if (cache.has(key)) return cache.get(key);
+    const raw = await stateGetJson(env, `${RM_KEY_PREFIX}${key}`).catch(() => null);
+    const state = normalizeRmState(raw);
+    cacheRmState(env, key, state);
+    return state;
+  },
+
+  async rememberRmIds(env, chatId, ids) {
+    const clean = cleanRmIdList(ids);
+    if (!clean.length) return;
+    const key = String(chatId);
+    const prev = await chatRepo.getRmState(env, key);
+    const seen = new Set(clean);
+    const next = {
+      ids: [...prev.ids.filter((id) => !seen.has(id)), ...clean].slice(-RM_MAX_IDS),
+      last: clean,
+    };
+    cacheRmState(env, key, next);
+    await statePutJson(env, `${RM_KEY_PREFIX}${key}`, next, { ttl: RM_TTL_S }).catch(() => {});
   },
 
   async getLastRmIds(env, chatId) {
+    return (await chatRepo.getRmState(env, chatId)).last;
+  },
+
+  async getRecentRmIds(env, chatId, count) {
+    const n = Math.max(0, Math.floor(Number(count) || 0));
+    if (!n) return [];
+    const { ids } = await chatRepo.getRmState(env, chatId);
+    return ids.slice(-n);
+  },
+
+  async removeRmIds(env, chatId, ids) {
+    const drop = new Set(cleanRmIdList(ids));
+    if (!drop.size) return;
     const key = String(chatId);
-    if (lastRmCache.has(key)) return lastRmCache.get(key);
-    const ids = await stateGetJson(env, `${RM_KEY_PREFIX}${key}`).catch(() => null);
-    return Array.isArray(ids) ? ids : [];
+    const prev = await chatRepo.getRmState(env, key);
+    const next = {
+      ids: prev.ids.filter((id) => !drop.has(id)),
+      last: prev.last.filter((id) => !drop.has(id)),
+    };
+    cacheRmState(env, key, next);
+    await statePutJson(env, `${RM_KEY_PREFIX}${key}`, next, { ttl: next.ids.length ? RM_TTL_S : 60 }).catch(() => {});
   },
 
   async clearRmIds(env, chatId) {
     const key = String(chatId);
-    lastRmCache.delete(key);
-    await statePutJson(env, `${RM_KEY_PREFIX}${key}`, [], { ttl: 60 }).catch(() => {});
+    const empty = { ids: [], last: [] };
+    cacheRmState(env, key, empty);
+    await statePutJson(env, `${RM_KEY_PREFIX}${key}`, empty, { ttl: 60 }).catch(() => {});
   },
 };
 
@@ -355,7 +422,7 @@ export const priceRepo = {
 export async function forgetChat(env, chatId) {
   if (!chatId) return;
   const id = String(chatId);
-  lastRmCache.delete(id);
+  rmCacheFor(env).delete(id);
 
   if (env?.GROUP_SETTINGS) {
     const track = await trackRepo.loadTrackConfig(env);

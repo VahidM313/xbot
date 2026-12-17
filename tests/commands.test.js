@@ -155,6 +155,11 @@ describe("consolidated commands, prices, /exc, and dashboard", () => {
     expect(parseCommand("/exc 1000t", "xbot_test")).toEqual({ name: "exc", args: ["1000t"] });
     expect(parseCommand("/cfg ig off", "xbot_test")).toEqual({ name: "cfg", args: ["ig", "off"] });
     expect(parseCommand("/ch news add @elon", "xbot_test")).toEqual({ name: "ch", args: ["news", "add", "@elon"] });
+    expect(parseCommand("del 5", "xbot_test")).toEqual({ name: "del", args: ["5"] });
+    expect(parseCommand("DEL ۵", "xbot_test")).toEqual({ name: "del", args: ["5"] });
+    expect(parseCommand("/del 5", "xbot_test")).toEqual({ name: "del", args: ["5"] });
+    expect(parseCommand("del", "xbot_test")).toBeNull();
+    expect(parseCommand("del 5 files", "xbot_test")).toBeNull();
     expect(parseCommand("/price@OtherBot", "xbot_test")).toBeNull();
   });
 
@@ -274,5 +279,11 @@ describe("consolidated commands, prices, /exc, and dashboard", () => {
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/ch h dest @mychannel", message_id: 8 });
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/ch h", message_id: 9 });
     expect(out()).toContain("Channel List: h");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/del 0", message_id: 10 });
+    expect(out()).toContain("between 1 and 100");
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/del 5", message_id: 11 });
+    expect(out()).toContain("No recent bot messages");
   });
 });
