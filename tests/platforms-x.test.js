@@ -4,13 +4,18 @@ import path from "node:path";
 import { applyConfig } from "../src/config.js";
 import { badgeOf, normalizeXHandle, parseXTarget } from "../src/platforms/x/target.js";
 import { clearStatusCache, selfReplyChain } from "../src/platforms/x/fetch.js";
+import { clearUserIdCache, fetchOwnPosts } from "../src/platforms/x/feed.js";
 import { resolveX, resolveXCards } from "../src/platforms/x/service.js";
 
 const originalFetch = globalThis.fetch;
-beforeEach(() => clearStatusCache());
+beforeEach(() => {
+  clearStatusCache();
+  clearUserIdCache();
+});
 afterEach(() => {
   globalThis.fetch = originalFetch;
   applyConfig({});
+  clearUserIdCache();
 });
 
 describe("platforms/x", () => {
@@ -92,6 +97,51 @@ describe("platforms/x", () => {
     const cards = await resolveXCards(target, { theme: "dim", up: true, top: 1 });
     expect(cards.cards[0].above[0].handle).toBe("other");
     expect(cards.cards[0].replies[0].handle).toBe("c2");
+  });
+
+  test("fetchOwnPosts uses with_replies=true, resolves exact 64-bit user ID when handle 404s, and paginates reply-only first page", async () => {
+    const requested = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      requested.push(u);
+      if (u === "https://api.vxtwitter.com/sentdefender") {
+        return new Response('{"id":1457867047334031360,"screen_name":"sentdefender","name":"OSINT"}', { status: 200 });
+      }
+      if (u === "https://api.fxtwitter.com/2/profile/id:1457867047334031360/statuses?with_replies=true") {
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            cursor: { bottom: "CUR2" },
+            results: [
+              { id: "200", text: "@someone reply", author: { screen_name: "sentdefender" }, replying_to: { status: "199", screen_name: "someone" } },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (u === "https://api.fxtwitter.com/2/profile/id:1457867047334031360/statuses?with_replies=true&cursor=CUR2") {
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            results: [
+              { id: "198", text: "Original breaking news", author: { screen_name: "sentdefender" } },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const feed = await fetchOwnPosts("sentdefender", false);
+    expect(feed?.posts?.map((p) => p.id)).toEqual(["198"]);
+    expect(requested).toContain("https://api.fxtwitter.com/2/profile/id:1457867047334031360/statuses?with_replies=true");
+
+    // Subsequent call uses cached userId directly without re-probing vxtwitter
+    requested.length = 0;
+    const feedWithReplies = await fetchOwnPosts("sentdefender", true);
+    expect(feedWithReplies?.posts?.map((p) => p.id)).toEqual(["200"]);
+    expect(requested).toEqual(["https://api.fxtwitter.com/2/profile/id:1457867047334031360/statuses?with_replies=true"]);
   });
 
   test("X platform modules have zero Telegram, telegra.ph, or data imports", () => {

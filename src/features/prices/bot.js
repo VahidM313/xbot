@@ -54,12 +54,13 @@ function lookupHistoryPrice(itemHistory, nowMs, daysAgo) {
 }
 
 async function loadSourcesFast(nowMs, { fresh = false, needStocks = true, needEnergyPages = true } = {}) {
+  const needYahoo = needStocks || needEnergyPages;
   const cacheFresh = !fresh && sourcesCache.sources && nowMs - sourcesCache.ts < CACHE_TTL_MS;
-  if (cacheFresh && (!needStocks || sourcesCache.hasStocks) && (!needEnergyPages || sourcesCache.hasEnergyPages)) {
+  if (cacheFresh && (!needYahoo || sourcesCache.hasStocks) && (!needEnergyPages || sourcesCache.hasEnergyPages)) {
     return sourcesCache.sources;
   }
-  if (offloadAvailable() && needStocks) {
-    const out = await offload("prices", { nowMs }, 7_000);
+  if (offloadAvailable() && needYahoo) {
+    const out = await offload("prices", { nowMs }, 9_000);
     if (out.ok && out.result) {
       sourcesCache = { ts: nowMs, sources: out.result, hasStocks: true, hasEnergyPages: true };
       return out.result;
@@ -71,9 +72,10 @@ async function loadSourcesFast(nowMs, { fresh = false, needStocks = true, needEn
     sources: {
       ...(cacheFresh ? sourcesCache.sources : {}),
       ...res,
-      yh: needStocks ? res.yh : (cacheFresh ? sourcesCache.sources?.yh || {} : {}),
+      yh: needYahoo ? res.yh : (cacheFresh ? sourcesCache.sources?.yh || {} : {}),
+      aaa: needEnergyPages ? res.aaa : (cacheFresh ? sourcesCache.sources?.aaa || {} : {}),
     },
-    hasStocks: needStocks || (cacheFresh && sourcesCache.hasStocks),
+    hasStocks: needYahoo || (cacheFresh && sourcesCache.hasStocks),
     hasEnergyPages: needEnergyPages || (cacheFresh && sourcesCache.hasEnergyPages),
   };
   return sourcesCache.sources;
@@ -226,7 +228,7 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
     if ((catTarget || itemTarget) && a2) {
       const nextSrc = ["off", "reset", "default"].includes(a2) ? null : SOURCES[a2] ? a2 : undefined;
       if (nextSrc === undefined) {
-        return sendMessageSpec(env, dest, replyTextSpec(["منابع معتبر: <code>tgju</code> · <code>isig</code> · <code>alch</code> · <code>yh</code> · <code>off</code>"], { replyTo: message.message_id }));
+        return sendMessageSpec(env, dest, replyTextSpec(["منابع معتبر: <code>tgju</code> · <code>isig</code> · <code>alch</code> · <code>yh</code> · <code>aaa</code> · <code>off</code>"], { replyTo: message.message_id }));
       }
       await chatRepo.setPriceSource(env, chatId, nextSrc, {
         scope: catTarget ? "cat" : "item",
@@ -241,7 +243,7 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
       );
     }
     if (!a1 || !SOURCES[a1]) {
-      return sendMessageSpec(env, dest, replyTextSpec(["منابع معتبر: <code>tgju</code> · <code>isig</code> · <code>alch</code> · <code>yh</code>"], { replyTo: message.message_id }));
+      return sendMessageSpec(env, dest, replyTextSpec(["منابع معتبر: <code>tgju</code> · <code>isig</code> · <code>alch</code> · <code>yh</code> · <code>aaa</code>"], { replyTo: message.message_id }));
     }
     preferredSrc = a1;
     filterArgs = lowered.slice(2);

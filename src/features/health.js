@@ -2,7 +2,7 @@ import { DEFAULT_IG_PROXIES, REDDIT_PROXIES, config } from "../config.js";
 import { BAD_MEDIA_URL_RE, extractAllMetaContents, extractMetaContent, resolveAbsoluteUrl } from "../platforms/common/og.js";
 import { parseInstagramTarget } from "../platforms/instagram/target.js";
 import { parseRedditTarget } from "../platforms/reddit/target.js";
-import { parseSyndicationPosts } from "../platforms/x/feed.js";
+import { fetchXUser, parseSyndicationPosts } from "../platforms/x/feed.js";
 import { normalizeXHandle } from "../platforms/x/target.js";
 import { offload, offloadAvailable, slaveStatus } from "../slave/client.js";
 import { discardBody, escapeHtml, fetchWithTimeout } from "../util.js";
@@ -114,18 +114,34 @@ async function probeX(env, { handle = null, statusId = null, includeSlave = true
     },
   });
 
+  const probeFxFeed = async (h) => {
+    const parseFeed = (_res, text) => {
+      const d = parseJsonSafe(text);
+      if (Array.isArray(d?.results) && d.results.length > 0 && (d.code == null || d.code === 200)) {
+        return { state: "ok", detail: `${d.results.length} posts` };
+      }
+      return { state: "fail", detail: d?.code ? `code ${d.code}` : "empty results" };
+    };
+    const direct = await probeHttp(`https://api.fxtwitter.com/2/profile/${encodeURIComponent(h)}/statuses?with_replies=true`, {
+      timeoutMs: 8000,
+      parse: parseFeed,
+    });
+    if (direct.state === "ok") return direct;
+    const user = await fetchXUser(h).catch(() => null);
+    if (user?.id) {
+      const byId = await probeHttp(`https://api.fxtwitter.com/2/profile/id:${encodeURIComponent(user.id)}/statuses?with_replies=true`, {
+        timeoutMs: 8000,
+        parse: parseFeed,
+      });
+      if (byId.state === "ok") return { ...byId, detail: `${byId.detail} (via id)` };
+    }
+    return direct;
+  };
+
   const feedProbes = Promise.all(
     feedHandles.map(async (h) => ({
       handle: h,
-      res: await probeHttp(`https://api.fxtwitter.com/2/profile/${encodeURIComponent(h)}/statuses`, {
-        parse: (_res, text) => {
-          const d = parseJsonSafe(text);
-          if (Array.isArray(d?.results) && d.results.length > 0 && (d.code == null || d.code === 200)) {
-            return { state: "ok", detail: `${d.results.length} posts` };
-          }
-          return { state: "fail", detail: d?.code ? `code ${d.code}` : "empty results" };
-        },
-      }),
+      res: await probeFxFeed(h),
     }))
   );
 

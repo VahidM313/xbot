@@ -3,6 +3,7 @@ export const SOURCES = {
   isig: { id: "isig", short: "isig" },
   alch: { id: "alch", short: "alch" },
   yh: { id: "yh", short: "yh" },
+  aaa: { id: "aaa", short: "aaa" },
 };
 
 export const PRICE_CATEGORIES = [
@@ -52,9 +53,34 @@ export const PRICE_ITEMS = [
   { id: "silver_oz", cat: "gold", fa: "انس جهانی نقره", en: "Silver Oz", unit: "usd", supplyOz: 56_296_000_000, mcapUnit: "usd", sources: { tgju: "silver", isig: "ounce:silver" }, pref: "tgju", aliases: ["silver_oz", "silveroz", "xag", "silver oz", "انس نقره", "انس جهانی نقره", "اونس نقره"] },
 
   // Energy
-  { id: "brent", cat: "oil", fa: "نفت برنت", en: "Brent Crude", unit: "usd", sources: { tgju: "oil_brent", isig: "market:brent-oil", alch: "m.brent-oil" }, pref: "tgju", aliases: ["برنت", "نفت برنت"] },
-  { id: "wti", cat: "oil", fa: "نفت WTI", en: "WTI Crude", unit: "usd", sources: { tgju: "131400", isig: "market:crude-oil", alch: "page:energy/wti-oil" }, pref: "tgju", aliases: ["نفت وست تگزاس"] },
-  { id: "natgas", cat: "oil", fa: "گاز طبیعی", en: "Natural Gas", unit: "usd", sources: { tgju: "oil_natural_gas", isig: "market:natural-gas" }, pref: "tgju", aliases: ["gas", "گاز", "گاز طبیعی"] },
+  { id: "brent", cat: "oil", fa: "نفت برنت", en: "Brent Crude", unit: "usd", sources: { yh: "BZ=F", isig: "market:brent-oil", alch: "m.brent-oil" }, pref: "yh", aliases: ["برنت", "نفت برنت"] },
+  { id: "wti", cat: "oil", fa: "نفت WTI", en: "WTI Crude", unit: "usd", sources: { yh: "CL=F", isig: "market:crude-oil", alch: "page:energy/wti-oil" }, pref: "yh", aliases: ["نفت وست تگزاس"] },
+  { id: "natgas", cat: "oil", fa: "گاز طبیعی", en: "Natural Gas", unit: "usd", sources: { yh: "NG=F", isig: "market:henry-hub-natural-gas" }, pref: "yh", aliases: ["gas", "گاز", "گاز طبیعی"] },
+  {
+    id: "us_gas",
+    cat: "oil",
+    fa: "بنزین آمریکا (گالن)",
+    en: "US Gas (gal)",
+    unit: "usd",
+    sources: { aaa: "regular" },
+    pref: "aaa",
+    aliases: [
+      "gasoline",
+      "us gas",
+      "us gasoline",
+      "بنزین",
+      "بنزین امریکا",
+      "بنزین آمریکا",
+      "میانگین بنزین",
+      "میانگین بنزین امریکا",
+      "میانگین بنزین آمریکا",
+      "میانگین قیمت بنزین",
+      "میانگین قیمت بنزین امریکا",
+      "میانگین قیمت بنزین آمریکا",
+      "میانگین قیمت بنزین در امریکا",
+      "میانگین قیمت بنزین در آمریکا",
+    ],
+  },
 
   // Unified Stock Markets (Iran + US)
   {

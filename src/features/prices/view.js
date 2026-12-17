@@ -177,7 +177,7 @@ export function buildPriceDashboardPayload(snaps, nowMs, { lang = "en", theme = 
     { title: lang === "fa" ? "ارز و یورو" : "Currencies", items: pickIds(["usd", "eur", "gbp", "cny", "nimausd", "sanadusd"]).map(formatTile) },
     { title: lang === "fa" ? "طلا و سکه" : "Gold & Coins", items: pickIds(["gold18", "gold24", "coin_emami", "coin_bahar", "coin_nim", "coin_rob", "coin_gerami", "oz"]).map(formatTile) },
     { title: lang === "fa" ? "رمزارز" : "Crypto", items: pickIds(["usdt", "usdc", "btc", "eth", "bnb", "sol"]).map(formatTile) },
-    { title: lang === "fa" ? "نفت و انرژی" : "Energy", items: pickIds(["brent", "wti"]).map(formatTile) },
+    { title: lang === "fa" ? "نفت و انرژی" : "Energy", items: pickIds(["brent", "wti", "natgas", "us_gas"]).map(formatTile) },
     { title: lang === "fa" ? "بورس ایران و جهان" : "Stock Markets", items: pickIds(["tedpix", "spx", "ndx", "dji"]).map(formatTile) },
   ].filter((sec) => sec.items.length > 0);
 

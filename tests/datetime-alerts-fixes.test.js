@@ -6,7 +6,7 @@ import { clearPriceCaches, getPriceSnapshots, handleAlertCommand, runPrices } fr
 import { fetchTgju, parseTgju } from "../src/features/prices/sources.js";
 import { formatAlertNotification, formatTargetAlertNotification } from "../src/features/prices/view.js";
 import { activityTier, runTrackingCycle } from "../src/features/tracking.js";
-import { fetchOwnPosts, snowflakeIdAt } from "../src/platforms/x/feed.js";
+import { clearUserIdCache, fetchOwnPosts, snowflakeIdAt } from "../src/platforms/x/feed.js";
 import { postKinds } from "../src/data/follow-service.js";
 import { priceRepo } from "../src/data/repos.js";
 
@@ -15,6 +15,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
   applyConfig({});
   clearPriceCaches();
+  clearUserIdCache();
 });
 
 function makeEnv() {
@@ -935,5 +936,95 @@ describe("/date, /cvt, /cvtt, /cvdt, /cvdti, negative-top /time sorting, and leg
     expect(sent.length).toBe(1);
     expect(sent[0].rich_message.html).toContain("296,000T");
     expect(sent[0].rich_message.html).toContain("297,500T");
+  });
+
+  test("oil items (brent, wti, natgas) use global Yahoo Finance source instead of tgju and compute 24h delta from yesterday's close", async () => {
+    const env = makeEnv();
+    const sent = [];
+    const nowSec = Math.floor(Date.UTC(2026, 11, 17, 15, 25, 0) / 1000);
+    const yesterdaySec = nowSec - 86400;
+    const yearAgoSec = nowSec - 365 * 86400;
+
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        sent.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+      }
+      if (u.includes("api.tgju.org")) {
+        return new Response("down", { status: 503 });
+      }
+      if (u.includes("finance.yahoo.com/v8/finance/chart/BZ%3DF")) {
+        return new Response(JSON.stringify({
+          chart: {
+            result: [{
+              meta: { regularMarketPrice: 86.68, chartPreviousClose: 59.68, regularMarketTime: nowSec },
+              timestamp: [yearAgoSec, yesterdaySec, nowSec],
+              indicators: { quote: [{ close: [60.0, 86.18, 86.68] }] },
+            }],
+          },
+        }), { status: 200 });
+      }
+      if (u.includes("finance.yahoo.com/v8/finance/chart/CL%3DF")) {
+        return new Response(JSON.stringify({
+          chart: {
+            result: [{
+              meta: { regularMarketPrice: 80.31, chartPreviousClose: 55.94, regularMarketTime: nowSec },
+              timestamp: [yearAgoSec, yesterdaySec, nowSec],
+              indicators: { quote: [{ close: [55.94, 78.34, 80.31] }] },
+            }],
+          },
+        }), { status: 200 });
+      }
+      if (u.includes("finance.yahoo.com/v8/finance/chart/NG%3DF")) {
+        return new Response(JSON.stringify({
+          chart: {
+            result: [{
+              meta: { regularMarketPrice: 3.64, chartPreviousClose: 4.02, regularMarketTime: nowSec },
+              timestamp: [yearAgoSec, yesterdaySec, nowSec],
+              indicators: { quote: [{ close: [4.02, 3.90, 3.64] }] },
+            }],
+          },
+        }), { status: 200 });
+      }
+      if (u.includes("gasprices.aaa.com")) {
+        return new Response(`
+          <div><p>Price as of 12/17/26</p></div>
+          <table><tbody>
+            <tr><td>Current Avg.</td><td>$3.3662</td><td>$3.90</td></tr>
+            <tr><td>Yesterday Avg.</td><td>$3.3793</td><td>$3.92</td></tr>
+            <tr><td>Week Ago Avg.</td><td>$3.4631</td><td>$4.01</td></tr>
+            <tr><td>Month Ago Avg.</td><td>$3.7818</td><td>$4.30</td></tr>
+            <tr><td>Year Ago Avg.</td><td>$2.9053</td><td>$3.41</td></tr>
+          </tbody></table>
+        `, { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price oil diff", message_id: 1 });
+    const html = sent.at(-1).rich_message.html;
+    expect(html).toContain("نفت برنت");
+    expect(html).toContain("86.68$");
+    expect(html).toContain("نفت WTI");
+    expect(html).toContain("80.31$");
+    expect(html).toContain("گاز طبیعی");
+    expect(html).toContain("3.64$");
+    expect(html).toContain("بنزین آمریکا (گالن)");
+    expect(html).toContain("3.37$");
+    expect(html).toContain("aaa");
+    expect(html).toContain("yh");
+    expect(html).not.toContain("tgju");
+    // 24h delta uses yesterday's close (86.18 -> 86.68 = +0.6%), NOT 1y chartPreviousClose (59.68 -> +45.2%)
+    expect(html).toContain("+0.6%");
+    expect(html).not.toContain("+45.2%");
+
+    // Standalone Persian query for US average gas price
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price بنزین", message_id: 2 });
+    const gasReply = sent.at(-1).rich_message.html;
+    expect(gasReply).toContain("بنزین آمریکا (گالن)");
+    expect(gasReply).toContain("3.37$");
+    expect(gasReply).toContain("12/17/26");
+    expect(gasReply).toContain("aaa");
   });
 });

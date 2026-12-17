@@ -129,16 +129,23 @@ export function discardBody(res) {
   }
 }
 
-export async function fetchJson(url, headers = {}) {
+export async function fetchJson(url, headers = {}, timeoutMs = PROXY_TIMEOUT_MS) {
   try {
-    const res = await fetchWithTimeout(url, {
-      headers: {
-        "User-Agent": GENERIC_USER_AGENT,
-        "Accept": "application/json",
-        ...headers,
+    const res = await fetchWithTimeout(
+      url,
+      {
+        headers: {
+          "User-Agent": GENERIC_USER_AGENT,
+          "Accept": "application/json",
+          ...headers,
+        },
       },
-    });
-    if (!res.ok) return null;
+      timeoutMs
+    );
+    if (!res.ok) {
+      discardBody(res);
+      return null;
+    }
     return await res.json();
   } catch {
     return null;

@@ -4,6 +4,7 @@ import { TEHRAN_OFFSET_MS, gregorianToJalaliKey, jalaliToGregorian, latinDigits,
 
 const UA = "Mozilla/5.0 (compatible; XBot/2.1)";
 const TIMEOUT_MS = 4500;
+const ISIG_TIMEOUT_MS = 7000;
 const TGJU_BATCH_SIZE = 10;
 
 function parseTehranUpdatedAt(raw) {
@@ -219,7 +220,7 @@ export async function fetchIsig() {
       },
       body: JSON.stringify(ISIG_FILTERS.map((filterName) => ({ filterName }))),
     },
-    TIMEOUT_MS
+    ISIG_TIMEOUT_MS
   ).catch(() => null);
   if (!res?.ok) {
     res?.body?.cancel().catch(() => {});
@@ -339,7 +340,11 @@ export async function fetchYahoo(nowMs = Date.now()) {
         if (jk) history[jk] = c;
       }
 
-      const prevClose = parseNum(meta.chartPreviousClose) ?? (pairs.length >= 2 ? pairs[pairs.length - 2][1] : null);
+      const marketTs = Number(meta.regularMarketTime) || 0;
+      const lastPair = pairs.at(-1);
+      const hasTodayBar = lastPair && (!marketTs || Math.abs(marketTs - lastPair[0]) < 20 * 3600);
+      const prevBarClose = pairs.length >= 2 && hasTodayBar ? pairs.at(-2)[1] : lastPair?.[1] ?? null;
+      const prevClose = parseNum(meta.previousClose) ?? prevBarClose ?? parseNum(meta.chartPreviousClose);
       const d24h = pctDiff(price, prevClose);
       const c7d = closestCloseBefore(pairs, nowSec - 7 * 86400);
       const c1m = closestCloseBefore(pairs, nowSec - 30 * 86400);
@@ -360,12 +365,53 @@ export async function fetchYahoo(nowMs = Date.now()) {
   return out;
 }
 
+export function parseAaaGas(html) {
+  const s = String(html || "");
+  if (!s) return {};
+  const rowPrice = (label) => {
+    const m = s.match(new RegExp(`<td[^>]*>\\s*${label}\\s*<\\/td>\\s*<td[^>]*>\\s*\\$?([\\d.,]+)`, "i"));
+    return m ? parseNum(m[1]) : null;
+  };
+  const fallbackMatch = s.match(/Today[’']s\s+AAA[\s\S]{0,200}?National\s+Average[\s\S]{0,120}?\$([\d.,]+)/i);
+  const price = rowPrice("Current Avg\\.") ?? parseNum(fallbackMatch?.[1]);
+  if (price === null || price <= 0) return {};
+
+  const prev = rowPrice("Yesterday Avg\\.");
+  const week = rowPrice("Week Ago Avg\\.");
+  const month = rowPrice("Month Ago Avg\\.");
+  const year = rowPrice("Year Ago Avg\\.");
+  const dateMatch = s.match(/Price\s+as\s+of(?:<[^>]+>|\s)*(\d{1,2}\/\d{1,2}\/\d{2,4})/i);
+
+  return {
+    regular: {
+      price,
+      d24h: pctDiff(price, prev),
+      d7d: pctDiff(price, week),
+      d1m: pctDiff(price, month),
+      d1y: pctDiff(price, year),
+      source: "aaa",
+      time: dateMatch?.[1] || "-",
+    },
+  };
+}
+
+export async function fetchAaa() {
+  const res = await fetchWithTimeout("https://gasprices.aaa.com/", { headers: { "User-Agent": UA } }, TIMEOUT_MS).catch(() => null);
+  if (!res?.ok) {
+    res?.body?.cancel().catch(() => {});
+    return {};
+  }
+  return parseAaaGas(await res.text().catch(() => ""));
+}
+
 export async function fetchAllPriceSources(nowMs = Date.now(), { needStocks = true, needEnergyPages = true } = {}) {
-  const [tgju, isig, alch, yh] = await Promise.all([
+  const needYahoo = needStocks || needEnergyPages;
+  const [tgju, isig, alch, yh, aaa] = await Promise.all([
     fetchTgju({ skipIds: !needEnergyPages }),
     fetchIsig(),
     fetchAlch({ skipPages: !needEnergyPages }),
-    needStocks ? fetchYahoo(nowMs) : Promise.resolve({}),
+    needYahoo ? fetchYahoo(nowMs) : Promise.resolve({}),
+    needEnergyPages ? fetchAaa() : Promise.resolve({}),
   ]);
-  return { tgju, isig, alch, yh };
+  return { tgju, isig, alch, yh, aaa };
 }

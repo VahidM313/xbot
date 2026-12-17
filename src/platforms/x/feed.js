@@ -1,7 +1,23 @@
-import { fetchJson, fetchWithTimeout } from "../../util.js";
-import { FX_ATTEMPTS, repliedToId } from "./fetch.js";
+import { GENERIC_USER_AGENT } from "../../config.js";
+import { discardBody, fetchJson, fetchWithTimeout } from "../../util.js";
+import { repliedToId } from "./fetch.js";
 
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const USER_ID_CACHE_MAX = 500;
+const userIdCache = new Map();
+
+function rememberUserId(handle, id) {
+  const h = String(handle || "").replace(/^@/, "").trim().toLowerCase();
+  const uid = String(id || "").trim();
+  if (!h || !/^\d+$/.test(uid)) return;
+  userIdCache.delete(h);
+  userIdCache.set(h, uid);
+  if (userIdCache.size > USER_ID_CACHE_MAX) userIdCache.delete(userIdCache.keys().next().value);
+}
+
+export function clearUserIdCache() {
+  userIdCache.clear();
+}
 
 export function isReplyToOther(post) {
   const to = post?.replying_to?.screen_name;
@@ -52,32 +68,68 @@ export function parseSyndicationPosts(html, handle) {
   return out;
 }
 
+const FX_FEED_TIMEOUT_MS = 8000;
+
+async function fetchFxProfileFeed(path, withRepliesParam = true, cursor = null) {
+  const suffix = withRepliesParam ? "?with_replies=true" : "";
+  const join = cursor ? `${suffix ? "&" : "?"}cursor=${encodeURIComponent(cursor)}` : "";
+  const url = `https://api.fxtwitter.com/2/profile/${path}/statuses${suffix}${join}`;
+  const d = await fetchJson(url, {}, FX_FEED_TIMEOUT_MS);
+  return d && Array.isArray(d.results) && d.results.length > 0 && (d.code == null || d.code === 200) ? d : null;
+}
+
 export async function fetchOwnPosts(handle, withReplies = false) {
-  const url = `https://api.fxtwitter.com/2/profile/${encodeURIComponent(handle)}/statuses${withReplies ? "?with_replies=true" : ""}`;
-  let data = null;
-  for (let attempt = 0; attempt < Math.min(FX_ATTEMPTS, 2) && !data; attempt++) {
-    const d = await fetchJson(url);
-    if (d && Array.isArray(d.results) && d.results.length > 0 && (d.code == null || d.code === 200)) data = d;
+  const h = String(handle || "").replace(/^@/, "").trim().toLowerCase();
+  if (!h) return null;
+
+  const handlePath = encodeURIComponent(h);
+  let uid = userIdCache.get(h) || null;
+  if (!uid) {
+    const user = await fetchXUser(h);
+    if (user?.id) uid = String(user.id);
   }
-  let own;
-  if (data) {
-    own = data.results.filter(
-      (s) => s?.id && String(s.author?.screen_name || "").toLowerCase() === handle && !s.reposted_by
-    );
-  } else {
-    const res = await fetchWithTimeout(
-      `https://syndication.twitter.com/srv/timeline-profile/screen-name/${encodeURIComponent(handle)}`,
-      { headers: { "User-Agent": BROWSER_UA } },
-      5000
-    ).catch(() => null);
-    if (!res?.ok) {
-      res?.body?.cancel().catch(() => {});
-      return null;
+
+  let usedPath = uid ? `id:${uid}` : null;
+  let data = usedPath ? await fetchFxProfileFeed(usedPath, true) : null;
+
+  if (!data) {
+    data = await fetchFxProfileFeed(handlePath, true);
+    if (data) {
+      usedPath = handlePath;
+      const authorId = data.results.find((s) => String(s?.author?.screen_name || "").toLowerCase() === h && s.author?.id)?.author?.id;
+      if (authorId) rememberUserId(h, authorId);
+    } else if (!withReplies) {
+      const fallbackPath = uid ? `id:${uid}` : handlePath;
+      data = await fetchFxProfileFeed(fallbackPath, false);
+      if (data) usedPath = fallbackPath;
     }
-    own = parseSyndicationPosts(await res.text().catch(() => ""), handle);
-    if (!own) return null;
   }
-  return { posts: own.filter((s) => !repliedToId(s) || (withReplies && isReplyToOther(s))) };
+
+  const ownOf = (results) =>
+    results.filter((s) => s?.id && String(s.author?.screen_name || "").toLowerCase() === h && !s.reposted_by);
+  const visibleOf = (list) => list.filter((s) => !repliedToId(s) || (withReplies && isReplyToOther(s)));
+
+  if (data) {
+    let posts = visibleOf(ownOf(data.results));
+    if (!withReplies && posts.length === 0 && data.cursor?.bottom && usedPath) {
+      const page2 = await fetchFxProfileFeed(usedPath, true, data.cursor.bottom);
+      if (page2) posts = visibleOf(ownOf([...data.results, ...page2.results]));
+    }
+    return { posts };
+  }
+
+  const res = await fetchWithTimeout(
+    `https://syndication.twitter.com/srv/timeline-profile/screen-name/${encodeURIComponent(h)}`,
+    { headers: { "User-Agent": BROWSER_UA } },
+    5000
+  ).catch(() => null);
+  if (!res?.ok) {
+    discardBody(res);
+    return null;
+  }
+  const own = parseSyndicationPosts(await res.text().catch(() => ""), h);
+  if (!own) return null;
+  return { posts: visibleOf(own) };
 }
 
 export function slimFeed(posts, { since = "0", liked = false, maxAgeS, nowS }) {
@@ -89,16 +141,41 @@ export function slimFeed(posts, { since = "0", liked = false, maxAgeS, nowS }) {
   });
 }
 
+async function fetchUserEndpoint(url) {
+  try {
+    const res = await fetchWithTimeout(url, {
+      headers: { "User-Agent": GENERIC_USER_AGENT, Accept: "application/json" },
+    });
+    if (!res.ok) {
+      discardBody(res);
+      return null;
+    }
+    const text = await res.text();
+    const data = JSON.parse(text);
+    const user = data?.user || data;
+    if (!user?.screen_name && !user?.id) return null;
+    // Preserve exact 64-bit numeric IDs (vxtwitter emits unquoted integers that overflow JS float53).
+    const rawId = typeof user.id === "number" ? text.match(/"id"\s*:\s*(\d+)/)?.[1] : null;
+    const id = rawId || (user.id != null ? String(user.id) : undefined);
+    return id ? { ...user, id } : user;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchXUser(handle) {
   const clean = String(handle || "").replace(/^@/, "").trim();
   if (!clean) return null;
   for (const url of [
-    `https://api.fxtwitter.com/${encodeURIComponent(clean)}`,
     `https://api.vxtwitter.com/${encodeURIComponent(clean)}`,
+    `https://api.fxtwitter.com/${encodeURIComponent(clean)}`,
+    `https://api.fxtwitter.com/2/profile/${encodeURIComponent(clean)}`,
   ]) {
-    const data = await fetchJson(url).catch(() => null);
-    const user = data?.user || data;
-    if (user?.screen_name || user?.id) return user;
+    const user = await fetchUserEndpoint(url);
+    if (user?.screen_name || user?.id) {
+      if (user.id) rememberUserId(user.screen_name || clean, user.id);
+      return user;
+    }
   }
   return null;
 }

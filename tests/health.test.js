@@ -2,11 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { applyConfig } from "../src/config.js";
 import { COMMAND_LIST } from "../src/commands/registry.js";
 import { dispatchCommand } from "../src/commands/router.js";
+import { clearUserIdCache } from "../src/platforms/x/feed.js";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
   applyConfig({});
+  clearUserIdCache();
 });
 
 function makeEnv(extra = {}) {
@@ -66,7 +68,7 @@ describe("/health command", () => {
       if (u.includes("/2/status/")) {
         return new Response(JSON.stringify({ status: { id: "20", text: "just setting up my twttr" } }), { status: 200 });
       }
-      if (u.includes("/2/profile/") && u.endsWith("/statuses")) {
+      if (u.includes("/2/profile/") && u.includes("/statuses")) {
         if (u.includes("/centcom/")) {
           return new Response(
             JSON.stringify({
@@ -136,7 +138,7 @@ describe("/health command", () => {
     expect(html).toContain("X / Twitter");
     expect(html).toContain("FxTwitter Status");
     expect(html).toContain("FxTwitter Feed");
-    expect(html).toContain("1/2 ok");
+    expect(html).toContain("1/2 ok (sentdefender: HTTP 500)");
     expect(html).toContain("429");
     expect(html).toContain("Instagram");
     expect(html).toContain("oginstagram.com");
