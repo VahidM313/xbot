@@ -229,7 +229,7 @@ describe("user round-3 adjustments", () => {
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price بورس تهران", message_id: 6 });
     expect(sent.at(-1).rich_message.html).toBe(
-      "<p><b>بورس تهران:</b> <code>\u200E2,500,000pt\u200E \u200F· 100,000B تومان</code> \u200F· <code>\u200E10:25\u200E \u200F· \u200Etgju\u200E</code></p>"
+      "<p><b>بورس تهران:</b> <code>\u200E2,500,000pt\u200E \u200F· 100KB تومان</code> \u200F· <code>\u200E10:25\u200E \u200F· \u200Etgju\u200E</code></p>"
     );
 
     // General crypto table omits market cap
@@ -248,7 +248,7 @@ describe("user round-3 adjustments", () => {
     expect(stockTable).toContain("ارزش بازار");
     expect(stockTable).not.toContain("قیمت");
     expect(stockTable).toContain("بورس تهران");
-    expect(stockTable).toContain("100,000BT");
+    expect(stockTable).toContain("100KBT");
     expect(stockTable).toContain("50,000B$");
     expect(stockTable).not.toContain("تومان");
     expect(stockTable).not.toContain("(");

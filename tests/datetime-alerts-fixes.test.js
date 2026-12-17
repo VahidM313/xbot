@@ -1084,11 +1084,11 @@ describe("/date, /cvt, /cvtt, /cvdt, /cvdti, negative-top /time sorting, and leg
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price stock diff", message_id: 1 });
     const html = sent.at(-1).rich_message.html;
-    expect(html).toContain("30,398,700BT");
+    expect(html).toContain("30,399KBT");
     expect(html).toContain("65,340B$"); // 3.25 + 3.50 + 58.59 = 65.34T (GOOG deduplicated!)
     expect(html).toContain("37,950B$");
     expect(html).toContain("25,510B$");
-    expect(html).not.toContain("100,000BT");
+    expect(html).not.toContain("100KBT");
     expect(html).not.toContain("50,000B$");
     expect(html).not.toContain("26,000B$");
     expect(html).not.toContain("18,000B$");

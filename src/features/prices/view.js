@@ -3,23 +3,20 @@ import { makeMessageSpec, replyTextSpec, tableSpec } from "../../platforms/teleg
 import { CATEGORY_BY_ID, ITEM_BY_ID, PRICE_CATEGORIES, SOURCES } from "./catalog.js";
 import { PRICE_DIFF_STEPS, deltaFromPct, tehranStamp, validNumber } from "./time.js";
 
-function formatCompactParts(n) {
+function roundCompact(absVal) {
+  return absVal >= 100 || Number.isInteger(absVal)
+    ? Math.round(absVal).toLocaleString("en-US")
+    : Number(absVal.toFixed(1)).toLocaleString("en-US");
+}
+
+function formatCompactParts(n, { allowKb = false } = {}) {
   if (!validNumber(n)) return null;
   const abs = Math.abs(n);
   const sign = n < 0 ? "-" : "";
-  if (abs >= 1e9) {
-    const val = abs / 1e9;
-    const str = val >= 100 || Number.isInteger(val) ? Math.round(val).toLocaleString("en-US") : Number(val.toFixed(1)).toLocaleString("en-US");
-    return { num: `${sign}${str}`, mag: "B" };
-  }
-  if (abs >= 1e6) {
-    const val = abs / 1e6;
-    return { num: `${sign}${Number(val.toFixed(1)).toLocaleString("en-US")}`, mag: "M" };
-  }
-  if (abs >= 1e3) {
-    const val = abs / 1e3;
-    return { num: `${sign}${Number(val.toFixed(1)).toLocaleString("en-US")}`, mag: "K" };
-  }
+  if (allowKb && abs >= 1e12) return { num: `${sign}${roundCompact(abs / 1e12)}`, mag: "KB" };
+  if (abs >= 1e9) return { num: `${sign}${roundCompact(abs / 1e9)}`, mag: "B" };
+  if (abs >= 1e6) return { num: `${sign}${Number((abs / 1e6).toFixed(1)).toLocaleString("en-US")}`, mag: "M" };
+  if (abs >= 1e3) return { num: `${sign}${Number((abs / 1e3).toFixed(1)).toLocaleString("en-US")}`, mag: "K" };
   if (abs >= 100) return { num: `${sign}${Math.round(abs).toLocaleString("en-US")}`, mag: "" };
   return { num: `${sign}${Number(abs.toFixed(2)).toLocaleString("en-US")}`, mag: "" };
 }
@@ -30,7 +27,7 @@ export function formatCompactNumber(n) {
 }
 
 export function formatCompactWithUnit(n, unit, lang = "en", { tomanWord = false } = {}) {
-  const parts = formatCompactParts(n);
+  const parts = formatCompactParts(n, { allowKb: unit === "toman" });
   if (!parts) return "-";
   const { num, mag } = parts;
   if (!mag) return `${num}${unitSuffix(unit, lang, { tomanWord })}`;
