@@ -1027,4 +1027,70 @@ describe("/date, /cvt, /cvtt, /cvdt, /cvdti, negative-top /time sorting, and leg
     expect(gasReply).toContain("12/17/26");
     expect(gasReply).toContain("aaa");
   });
+
+  test("stock market caps are fetched live from shakhesban (TSE) and stockanalysis (S&P 500, NASDAQ 100, Dow Jones) instead of hardcoded mcapRef", async () => {
+    const env = makeEnv();
+    const sent = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegram.org")) {
+        sent.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }));
+      }
+      if (u.includes("api.tgju.org/v1/widget/tmp")) {
+        return new Response(JSON.stringify({
+          response: { indicators: [{ name: "bourse", p: "8354036", dp: 1.0, dt: "high", t: "19:45:00" }] },
+        }), { status: 200 });
+      }
+      if (u.includes("finance.yahoo.com/v8/finance/chart/%5EGSPC")) {
+        return new Response(JSON.stringify({
+          chart: { result: [{ meta: { regularMarketPrice: 7146, chartPreviousClose: 7075, regularMarketTime: Math.floor(Date.now() / 1000) }, timestamp: [], indicators: { quote: [{}] } }] },
+        }), { status: 200 });
+      }
+      if (u.includes("finance.yahoo.com/v8/finance/chart/%5ENDX")) {
+        return new Response(JSON.stringify({
+          chart: { result: [{ meta: { regularMarketPrice: 27157, chartPreviousClose: 26800, regularMarketTime: Math.floor(Date.now() / 1000) }, timestamp: [], indicators: { quote: [{}] } }] },
+        }), { status: 200 });
+      }
+      if (u.includes("finance.yahoo.com/v8/finance/chart/%5EDJI")) {
+        return new Response(JSON.stringify({
+          chart: { result: [{ meta: { regularMarketPrice: 48701, chartPreviousClose: 48200, regularMarketTime: Math.floor(Date.now() / 1000) }, timestamp: [], indicators: { quote: [{}] } }] },
+        }), { status: 200 });
+      }
+      if (u.includes("shakhesban.com")) {
+        return new Response(`
+          <h3>بورس در یک نگاه</h3>
+          <div data-key="arzesh_bazar"><div class="key">ارزش بازار</div><div class="value"><span>303.987 <span class="currency-type">میلیون</span></span></div></div>
+          <h3>فرابورس در یک نگاه</h3>
+          <div data-key="arzesh_bazar"><div class="key">ارزش بازار</div><div class="value"><span>67.642 <span class="currency-type">میلیون</span></span></div></div>
+        `, { status: 200 });
+      }
+      if (u.includes("stockanalysis.com/list/sp-500-stocks/")) {
+        return new Response(`
+          <tr><td><a href="/stocks/nvda/">NVDA</a></td><td>NVIDIA</td><td>3.25T</td></tr>
+          <tr><td><a href="/stocks/googl/">GOOGL</a></td><td>Alphabet Inc.</td><td>3.50T</td></tr>
+          <tr><td><a href="/stocks/goog/">GOOG</a></td><td>Alphabet Inc.</td><td>3.50T</td></tr>
+          <tr><td><a href="/stocks/msft/">MSFT</a></td><td>Microsoft</td><td>58.59T</td></tr>
+        `, { status: 200 });
+      }
+      if (u.includes("stockanalysis.com/list/nasdaq-100-stocks/")) {
+        return new Response(`<tr><td><a href="/stocks/aapl/">AAPL</a></td><td>Apple</td><td>37.95T</td></tr>`, { status: 200 });
+      }
+      if (u.includes("stockanalysis.com/list/dow-jones-stocks/")) {
+        return new Response(`<tr><td><a href="/stocks/msft/">MSFT</a></td><td>Microsoft</td><td>25.51T</td></tr>`, { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price stock diff", message_id: 1 });
+    const html = sent.at(-1).rich_message.html;
+    expect(html).toContain("30,398,700BT");
+    expect(html).toContain("65,340B$"); // 3.25 + 3.50 + 58.59 = 65.34T (GOOG deduplicated!)
+    expect(html).toContain("37,950B$");
+    expect(html).toContain("25,510B$");
+    expect(html).not.toContain("100,000BT");
+    expect(html).not.toContain("50,000B$");
+    expect(html).not.toContain("26,000B$");
+    expect(html).not.toContain("18,000B$");
+  });
 });

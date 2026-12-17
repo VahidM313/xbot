@@ -35,10 +35,10 @@ const HISTORY_KEEP_DAYS = DAYS_PER_YEAR + 5;
 const CACHE_TTL_MS = 60_000;
 const STALE_SOURCE_GAP_MS = 30 * 60_000;
 
-let sourcesCache = { ts: 0, sources: null, hasStocks: false, hasEnergyPages: false };
+let sourcesCache = { ts: 0, sources: null, hasStocks: false, hasYahoo: false, hasEnergyPages: false };
 
 export function clearPriceCaches() {
-  sourcesCache = { ts: 0, sources: null, hasStocks: false, hasEnergyPages: false };
+  sourcesCache = { ts: 0, sources: null, hasStocks: false, hasYahoo: false, hasEnergyPages: false };
 }
 
 function lookupHistoryPrice(itemHistory, nowMs, daysAgo) {
@@ -56,13 +56,18 @@ function lookupHistoryPrice(itemHistory, nowMs, daysAgo) {
 async function loadSourcesFast(nowMs, { fresh = false, needStocks = true, needEnergyPages = true } = {}) {
   const needYahoo = needStocks || needEnergyPages;
   const cacheFresh = !fresh && sourcesCache.sources && nowMs - sourcesCache.ts < CACHE_TTL_MS;
-  if (cacheFresh && (!needYahoo || sourcesCache.hasStocks) && (!needEnergyPages || sourcesCache.hasEnergyPages)) {
+  if (
+    cacheFresh &&
+    (!needStocks || sourcesCache.hasStocks) &&
+    (!needYahoo || sourcesCache.hasYahoo) &&
+    (!needEnergyPages || sourcesCache.hasEnergyPages)
+  ) {
     return sourcesCache.sources;
   }
   if (offloadAvailable() && needYahoo) {
     const out = await offload("prices", { nowMs }, 9_000);
     if (out.ok && out.result) {
-      sourcesCache = { ts: nowMs, sources: out.result, hasStocks: true, hasEnergyPages: true };
+      sourcesCache = { ts: nowMs, sources: out.result, hasStocks: true, hasYahoo: true, hasEnergyPages: true };
       return out.result;
     }
   }
@@ -75,7 +80,8 @@ async function loadSourcesFast(nowMs, { fresh = false, needStocks = true, needEn
       yh: needYahoo ? res.yh : (cacheFresh ? sourcesCache.sources?.yh || {} : {}),
       aaa: needEnergyPages ? res.aaa : (cacheFresh ? sourcesCache.sources?.aaa || {} : {}),
     },
-    hasStocks: needYahoo || (cacheFresh && sourcesCache.hasStocks),
+    hasStocks: needStocks || (cacheFresh && sourcesCache.hasStocks),
+    hasYahoo: needYahoo || (cacheFresh && sourcesCache.hasYahoo),
     hasEnergyPages: needEnergyPages || (cacheFresh && sourcesCache.hasEnergyPages),
   };
   return sourcesCache.sources;
@@ -786,7 +792,7 @@ function evaluateAlert(a, snap, nowMs, eventsByChat) {
   if (!snap) return a;
   if (a.kind === "step") {
     if (!validNumber(a.anchor)) return { ...a, anchor: snap.price, anchorAt: nowMs };
-    const mcapRef = ITEM_BY_ID.get(a.itemId)?.mcapRef || snap.mcapRef;
+    const mcapRef = (validNumber(snap.mcap) && snap.mcap > 0 ? snap.mcap : null) ?? ITEM_BY_ID.get(a.itemId)?.mcapRef ?? snap.mcapRef;
     const mcapDelta =
       a.stepKind === "mcap" && validNumber(mcapRef) && a.anchor > 0
         ? mcapRef * ((snap.price - a.anchor) / a.anchor)

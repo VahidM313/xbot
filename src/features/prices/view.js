@@ -82,8 +82,9 @@ function formatDiffCell(snap, stepKey, lang = "en") {
   const sign = pct > 0 ? "+" : "";
   const pctStr = `${sign}${pct.toFixed(1)}%`;
 
-  if (snap.cat === "stock" && validNumber(snap.mcapRef)) {
-    const mcapDelta = snap.mcapRef * (pct / 100);
+  const stockMcap = validNumber(snap.mcap) && snap.mcap > 0 ? snap.mcap : snap.mcapRef;
+  if (snap.cat === "stock" && validNumber(stockMcap)) {
+    const mcapDelta = stockMcap * (pct / 100);
     const mcapStr = `${mcapDelta >= 0 ? "+" : ""}${formatCompactWithUnit(mcapDelta, snap.mcapUnit || "usd", lang)}`;
     return `${pctStr} · ${mcapStr}`;
   }

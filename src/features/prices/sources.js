@@ -3,8 +3,10 @@ import { fetchWithTimeout } from "../../util.js";
 import { TEHRAN_OFFSET_MS, gregorianToJalaliKey, jalaliToGregorian, latinDigits, normalizeClockTime, parseNum, pctDiff } from "./time.js";
 
 const UA = "Mozilla/5.0 (compatible; XBot/2.1)";
+const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const TIMEOUT_MS = 4500;
 const ISIG_TIMEOUT_MS = 7000;
+const MCAP_TIMEOUT_MS = 6000;
 const TGJU_BATCH_SIZE = 10;
 
 function parseTehranUpdatedAt(raw) {
@@ -404,14 +406,81 @@ export async function fetchAaa() {
   return parseAaaGas(await res.text().catch(() => ""));
 }
 
+export function parseShakhesbanBourse(html) {
+  const s = String(html || "");
+  if (!s) return null;
+  const fIdx = s.indexOf("فرابورس در یک نگاه");
+  const section = fIdx > 0 ? s.slice(0, fIdx) : s;
+  const m = section.match(/data-key="arzesh_bazar"[\s\S]{0,250}?>\s*([\d.,\u06f0-\u06f9\u0660-\u0669]+)\s*(?:<span[^>]*>([^<]+)<\/span>)?/i);
+  if (!m) return null;
+  const val = parseNum(m[1]);
+  if (val === null || val <= 0) return null;
+  const unit = String(m[2] || "");
+  // Shakhesban Bourse-at-a-Glance values are in billion Rials; "میلیون" means million billion Rials = 1e14 Toman.
+  if (unit.includes("میلیون")) return val * 1e14;
+  if (unit.includes("هزار")) return val * 1e11;
+  return val * 1e8;
+}
+
+export function parseStockAnalysisMcap(html) {
+  const s = String(html || "");
+  if (!s) return null;
+  const seen = new Set();
+  let sum = 0;
+  for (const m of s.matchAll(/<a href="\/stocks\/[^"]+">([^<]+)<\/a>[\s\S]*?<td[^>]*>([^<]+)<\/td>[\s\S]*?<td[^>]*>\s*([\d,.]+)\s*([TBMK])\s*<\/td>/g)) {
+    const company = m[2].trim();
+    if (seen.has(company)) continue;
+    const n = parseNum(m[3]);
+    if (n === null || n <= 0) continue;
+    const mult = m[4] === "T" ? 1e12 : m[4] === "B" ? 1e9 : m[4] === "M" ? 1e6 : 1e3;
+    seen.add(company);
+    sum += n * mult;
+  }
+  return seen.size > 0 && sum > 0 ? sum : null;
+}
+
+async function fetchHtmlText(url) {
+  const res = await fetchWithTimeout(url, { headers: { "User-Agent": BROWSER_UA } }, MCAP_TIMEOUT_MS).catch(() => null);
+  if (!res?.ok) {
+    res?.body?.cancel().catch(() => {});
+    return "";
+  }
+  return res.text().catch(() => "");
+}
+
+export async function fetchStockMarketCaps() {
+  const [tseHtml, spxHtml, ndxHtml, djiHtml] = await Promise.all([
+    fetchHtmlText("https://www.shakhesban.com/"),
+    fetchHtmlText("https://stockanalysis.com/list/sp-500-stocks/"),
+    fetchHtmlText("https://stockanalysis.com/list/nasdaq-100-stocks/"),
+    fetchHtmlText("https://stockanalysis.com/list/dow-jones-stocks/"),
+  ]);
+  return {
+    tedpix: parseShakhesbanBourse(tseHtml),
+    spx: parseStockAnalysisMcap(spxHtml),
+    ndx: parseStockAnalysisMcap(ndxHtml),
+    dji: parseStockAnalysisMcap(djiHtml),
+  };
+}
+
 export async function fetchAllPriceSources(nowMs = Date.now(), { needStocks = true, needEnergyPages = true } = {}) {
   const needYahoo = needStocks || needEnergyPages;
-  const [tgju, isig, alch, yh, aaa] = await Promise.all([
+  const [tgju, isig, alch, yh, aaa, stockCaps] = await Promise.all([
     fetchTgju({ skipIds: !needEnergyPages }),
     fetchIsig(),
     fetchAlch({ skipPages: !needEnergyPages }),
     needYahoo ? fetchYahoo(nowMs) : Promise.resolve({}),
     needEnergyPages ? fetchAaa() : Promise.resolve({}),
+    needStocks ? fetchStockMarketCaps() : Promise.resolve({}),
   ]);
+  if (stockCaps?.tedpix && tgju?.bourse) tgju.bourse.mcap = stockCaps.tedpix;
+  const applyMcap = (cap, yhSym, isigKey) => {
+    if (!cap) return;
+    if (yh?.[yhSym]) yh[yhSym].mcap = cap;
+    if (isig?.[isigKey]) isig[isigKey].mcap = cap;
+  };
+  applyMcap(stockCaps?.spx, "^GSPC", "market:spx");
+  applyMcap(stockCaps?.ndx, "^NDX", "market:ndx");
+  applyMcap(stockCaps?.dji, "^DJI", "market:dji");
   return { tgju, isig, alch, yh, aaa };
 }
