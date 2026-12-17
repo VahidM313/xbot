@@ -211,7 +211,7 @@ describe("user round-3 adjustments", () => {
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 1 });
     const faUsdt = sent.at(-1).rich_message.html;
-    expect(faUsdt).toBe("<p><b>تتر:</b> <code>290,431 تومان \u200F· \u200E172B$\u200E</code> \u200F· <code>\u200E10:25\u200E \u200F· \u200Etgju\u200E</code></p>");
+    expect(faUsdt).toBe("<p><b>تتر:</b> <code>290,431 تومان \u200F· \u200E172B$\u200E</code> \u200F· <code>\u200E10:25\u200E \u200F· \u200Eisig\u200E</code></p>");
     expect(faUsdt).not.toContain("(");
     expect(faUsdt).not.toContain(")");
 
@@ -255,6 +255,6 @@ describe("user round-3 adjustments", () => {
 
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/cfg lang en", message_id: 9 });
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 1 }, text: "/price usdt", message_id: 10 });
-    expect(sent.at(-1).rich_message.html).toBe("<p><b>Tether:</b> <code>290,431T · 172B$</code> · <code>10:25 · tgju</code></p>");
+    expect(sent.at(-1).rich_message.html).toBe("<p><b>Tether:</b> <code>290,431T · 172B$</code> · <code>10:25 · isig</code></p>");
   });
 });

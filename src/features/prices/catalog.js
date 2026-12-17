@@ -29,8 +29,8 @@ export const PRICE_ITEMS = [
   { id: "sanadusd", cat: "ir", fa: "دلار سنا", en: "Sana USD", unit: "toman", sources: { tgju: "sana_buy_usd" }, pref: "tgju", aliases: ["sana", "سنا", "دلار سنا"] },
 
   // Crypto
-  { id: "usdt", cat: "crypto", fa: "تتر", en: "Tether", unit: "toman", sources: { tgju: "crypto-tether-irr", isig: "tether:tether", alch: "x.usdt" }, pref: "tgju", aliases: ["tether", "تتر"] },
-  { id: "usdc", cat: "crypto", fa: "یواس‌دی کوین", en: "USD Coin", unit: "toman", sources: { tgju: "crypto-usd-coin-irr", isig: "tether:usd-coin" }, pref: "tgju", aliases: ["usdcoin", "یواس‌دی کوین", "یواس دی کوین", "یو اس دی کوین"] },
+  { id: "usdt", cat: "crypto", fa: "تتر", en: "Tether", unit: "toman", sources: { tgju: "crypto-tether-irr", isig: "tether:tether", alch: "x.usdt" }, pref: "isig", aliases: ["tether", "تتر"] },
+  { id: "usdc", cat: "crypto", fa: "یواس‌دی کوین", en: "USD Coin", unit: "toman", sources: { tgju: "crypto-usd-coin-irr", isig: "tether:usd-coin" }, pref: "isig", aliases: ["usdcoin", "یواس‌دی کوین", "یواس دی کوین", "یو اس دی کوین"] },
   { id: "btc", cat: "crypto", fa: "بیت‌کوین", en: "Bitcoin", unit: "usd", sources: { isig: "crypto:bitcoin", tgju: "crypto-bitcoin", alch: "xu.btc" }, pref: "isig", aliases: ["bitcoin", "بیت کوین", "بیتکوین"] },
   { id: "eth", cat: "crypto", fa: "اتریوم", en: "Ethereum", unit: "usd", sources: { isig: "crypto:ethereum", tgju: "crypto-ethereum", alch: "xu.eth" }, pref: "isig", aliases: ["ethereum", "اتریوم"] },
   { id: "bnb", cat: "crypto", fa: "بی‌ان‌بی", en: "BNB", unit: "usd", sources: { isig: "crypto:binance-coin", tgju: "crypto-binance-coin", alch: "xu.bnb" }, pref: "isig", aliases: ["binance", "binance coin", "بایننس", "بی ان بی"] },
