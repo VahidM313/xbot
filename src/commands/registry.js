@@ -19,6 +19,7 @@ export const COMMAND_LIST = [
   { name: "ch", desc: "Owner: manage channel auto-post lists" },
   { name: "perm", desc: "Owner: configure group command permissions" },
   { name: "status", desc: "Owner: CF & Vercel quotas and health bars" },
+  { name: "health", desc: "Owner: check X, Instagram & Reddit services" },
 ];
 
 export const COMMAND_NAMES = new Set(COMMAND_LIST.map((c) => c.name));

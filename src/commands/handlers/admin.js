@@ -50,6 +50,7 @@ export async function handleHelpCommand(ctx) {
     sections.push("• <code>/ch</code> · مدیریت لیست کانال‌ها");
     sections.push("• <code>/perm</code> · سطح دسترسی دستورات در گروه");
     sections.push("• <code>/status</code> · وضعیت سرور و مصرف سهمیه Vercel / Cloudflare");
+    sections.push("• <code>/health</code> · تست سلامت سرویس‌های X، اینستاگرام و ردیت");
   }
 
   sections.push("");

@@ -4,6 +4,7 @@ import { createCommandContext } from "./context.js";
 import { OWNER_ONLY_COMMANDS, getCommandHelpLines, shouldShowCommandHelp } from "./help.js";
 import { COMMAND_NAMES } from "./registry.js";
 import { handleHelpCommand, handlePermCommand, handleStatusCmd } from "./handlers/admin.js";
+import { handleHealthCommand } from "./handlers/health.js";
 import { handleAlertCmd } from "./handlers/alert.js";
 import { handleCfgCommand } from "./handlers/cfg.js";
 import { handleChCommand } from "./handlers/ch.js";
@@ -43,6 +44,7 @@ const HANDLERS = {
   ch: handleChCommand,
   perm: handlePermCommand,
   status: handleStatusCmd,
+  health: handleHealthCommand,
 };
 
 export function parseCommand(text, botUsername = "") {

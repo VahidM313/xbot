@@ -2,7 +2,7 @@ import { TRACK_MAX_USERS_PER_CHAT, TRACK_MAX_USERS_PER_LIST } from "../data/foll
 import { GUARDED_COMMANDS } from "../data/repos.js";
 import { DATE_HELP_LINES, TIME_HELP_LINES } from "../features/datetime.js";
 
-export const OWNER_ONLY_COMMANDS = new Set(["ch", "perm", "status"]);
+export const OWNER_ONLY_COMMANDS = new Set(["ch", "perm", "status", "health"]);
 const SUBCOMMAND_HELP_COMMANDS = new Set(["ch", "list", "cfg", "alert", "price", "perm"]);
 
 const HELP_OPTION_WORDS = new Set(["help", "h", "?", "-h", "--help", "راهنما"]);
@@ -238,6 +238,14 @@ export const COMMAND_HELP = {
     "  – Cloudflare daily Requests, CPU P99, KV writes/reads, and D1 rows written/read + ASCII progress bars.",
     "  – D1 row count, KV connection status, Vercel Slave circuit-breaker state, card renderer readiness, and Vercel usage metrics.",
     "  – Configured timezone and translation target language.",
+  ],
+
+  health: [
+    "<b>/health — X, Instagram &amp; Reddit Service Check</b> (owner only)",
+    "• <code>/health</code> · Probe all X/Twitter endpoints (FxTwitter status/profile/feed, VxTwitter, Syndication), all Instagram mirrors, Reddit (OAuth, JSON, mirrors), and Vercel Slave.",
+    "• <code>/health x|ig|reddit</code> · Check only one platform (aliases: <code>twitter</code>, <code>insta</code>, <code>instagram</code>, <code>rd</code>).",
+    "• <code>/health @handle</code> · Test FxTwitter profile/feed, VxTwitter, and Syndication for a specific X handle.",
+    "• <code>/health &lt;post_url&gt;</code> · Test media/post extraction for an X, Instagram, or Reddit link across all mirrors.",
   ],
 };
 
