@@ -244,4 +244,58 @@ describe("platforms/x", () => {
     applyConfig({ TRANSLATE_TO: "off" });
     expect(getTranslation(enPost)).toEqual({ text: "سلام", sourceName: "English" });
   });
+
+  test("translateToFa populates quoted-thread head (_thread[0]) and deduplicates fetches by id", async () => {
+    applyConfig({ TRANSLATE_TO: "en", TRANSLATE_SKIP_LANGS: "fa" });
+    const trCalls = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("?lang=fa")) {
+        trCalls.push(u);
+        if (u.includes("/status/100?")) {
+          return new Response(JSON.stringify({ status: { id: "100", lang: "zh", text: "main", translation: { text: "اصلی", source_lang: "zh", target_lang: "fa", provider: "grok" } } }));
+        }
+        if (u.includes("/status/200?")) {
+          return new Response(JSON.stringify({ status: { id: "200", lang: "zh", text: "quote head", translation: { text: "سر کوت", source_lang: "zh", target_lang: "fa", provider: "grok" } } }));
+        }
+        if (u.includes("/status/201?")) {
+          return new Response(JSON.stringify({ status: { id: "201", lang: "zh", text: "quote follow", translation: { text: "ادامه کوت", source_lang: "zh", target_lang: "fa", provider: "grok" } } }));
+        }
+      }
+      if (u.includes("/2/thread/100")) {
+        return new Response(
+          JSON.stringify({
+            thread: [
+              {
+                id: "100",
+                lang: "zh",
+                text: "main",
+                author: { screen_name: "a" },
+                quote: { id: "200", lang: "zh", text: "quote head", author: { screen_name: "b" } },
+              },
+            ],
+          })
+        );
+      }
+      if (u.includes("/2/thread/200")) {
+        return new Response(
+          JSON.stringify({
+            thread: [
+              { id: "200", lang: "zh", text: "quote head", author: { screen_name: "b" } },
+              { id: "201", lang: "zh", text: "quote follow", author: { screen_name: "b" }, replying_to: { status: "200" } },
+            ],
+          })
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const res = await resolveX(parseXTarget("https://x.com/a/status/100"), { translateToFa: true });
+    const quoteNode = res.chain[1];
+    expect(getTranslation(res.post)).toEqual({ text: "اصلی", sourceName: "Chinese" });
+    expect(getTranslation(quoteNode)).toEqual({ text: "سر کوت", sourceName: "Chinese" });
+    expect(getTranslation(quoteNode._thread[0])).toEqual({ text: "سر کوت", sourceName: "Chinese" });
+    expect(getTranslation(quoteNode._thread[1])).toEqual({ text: "ادامه کوت", sourceName: "Chinese" });
+    expect(trCalls.filter((u) => u.includes("/status/200?")).length).toBe(1);
+  });
 });

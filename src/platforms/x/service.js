@@ -34,7 +34,7 @@ function expandChainNodes(chains) {
     .flat()
     .flatMap((n) => {
       if (!(n?._thread?.length > 1)) return [n];
-      return [n, ...n._thread.slice(1).flatMap((p) => (p?._quoteChain?.length ? p._quoteChain : p?.quote ? [p, p.quote] : [p]))];
+      return [n, ...n._thread.flatMap((p) => (p?._quoteChain?.length ? p._quoteChain : p?.quote ? [p, p.quote] : [p]))];
     })
     .filter(Boolean);
 }
@@ -109,12 +109,12 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
   );
   const fullReplyChains = replyChains.map((c, i) => [replyList[i], ...c.slice(1, 2)]);
 
-  const parentNodes = parentChain || [];
+  const parentNodes = parent ? [parent, ...parentChain] : [];
   const allTrans = [...expandChainNodes([chain]), ...parentNodes, ...expandChainNodes(fullReplyChains)].filter((n) => n !== post);
   const silentTargets = [...chain, ...parentNodes, ...fullReplyChains.flat()].filter((n) => n && n !== post);
   if (allTrans.length || silentTargets.length) {
     await Promise.all([
-      allTrans.length ? attachTranslations(allTrans) : null,
+      allTrans.length ? attachTranslations(allTrans, { translateToFa }) : null,
       ...silentTargets.map((n) => markSilentVideos(n)),
     ]);
   }

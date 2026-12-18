@@ -33,29 +33,42 @@ function needsTranslation(node, { translateToFa = false } = {}) {
 }
 
 export async function attachTranslations(nodes, { fallback = true, translateToFa = false } = {}) {
-  const pending = [...new Set(nodes.filter((n) => needsTranslation(n, { translateToFa })))].slice(0, MAX_TRANSLATIONS_PER_POST);
+  const groups = new Map();
+  for (const node of nodes) {
+    if (!needsTranslation(node, { translateToFa })) continue;
+    const isToFa = translateToFa && isTranslatableToFa(node.lang);
+    const to = isToFa ? "fa" : config.translateTo;
+    if (!to) continue;
+    const key = `${node.id}:${to}`;
+    if (!groups.has(key)) {
+      if (groups.size >= MAX_TRANSLATIONS_PER_POST) continue;
+      groups.set(key, { id: node.id, to, isToFa, nodes: [] });
+    }
+    const group = groups.get(key);
+    if (!group.nodes.includes(node)) group.nodes.push(node);
+  }
+
   await Promise.all(
-    pending.map(async (node) => {
-      const isToFa = translateToFa && isTranslatableToFa(node.lang);
-      const to = isToFa ? "fa" : config.translateTo;
-      if (!to) return;
+    [...groups.values()].map(async ({ id, to, isToFa, nodes: groupNodes }) => {
+      const sample = groupNodes[0];
       const data = await fetchJson(
-        `https://api.fxtwitter.com/2/status/${encodeURIComponent(node.id)}?lang=${encodeURIComponent(to)}`
+        `https://api.fxtwitter.com/2/status/${encodeURIComponent(id)}?lang=${encodeURIComponent(to)}`
       );
       const tr = (data?.status || data?.tweet)?.translation;
       if (tr?.text) {
+        let finalTr = tr;
         if (isToFa) {
           if (tr.provider && String(tr.provider).toLowerCase() === "google") return;
-          node.translation = { ...tr, toFa: true };
-        } else {
-          node.translation = tr;
+          finalTr = { ...tr, toFa: true };
         }
+        for (const node of groupNodes) node.translation = finalTr;
         return;
       }
       if (!fallback || isToFa) return;
-      const text = await googleTranslate(ownText(node), to);
+      const text = await googleTranslate(ownText(sample), to);
       if (text) {
-        node.translation = { text, source_lang: primaryLang(node.lang), target_lang: to, provider: "google", fallback: true };
+        const finalTr = { text, source_lang: primaryLang(sample.lang), target_lang: to, provider: "google", fallback: true };
+        for (const node of groupNodes) node.translation = finalTr;
       }
     })
   );
