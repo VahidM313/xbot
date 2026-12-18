@@ -227,25 +227,28 @@ function renderHeaderHtml(header) {
   return parts.join(" ").trim();
 }
 
+function formatFooterSignature(signature) {
+  const ch = String(signature || "").trim();
+  if (/^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(ch)) {
+    return `<a href="https://t.me/${ch.slice(1)}">${ch}</a>`;
+  }
+  if (ch && ch.toLowerCase() !== "off") return escapeHtml(ch);
+  return "";
+}
+
 function renderFooterRich(footer) {
   if (!footer) return "";
   const lines = [];
   const meta = [footer.date ? escapeHtml(footer.date) : "", footer.stats ? escapeHtml(footer.stats) : ""].filter(Boolean).join(" · ");
   const linkTags = (footer.links || []).map((l) => `<a href="${escapeHtml(l.url)}">${escapeHtml(l.label)}</a>`).join(" · ");
+  const sigHtml = formatFooterSignature(footer.signature);
   if (footer.inlineDateWithLinks) {
-    const combined = [meta ? `<i>${meta}</i>` : "", linkTags].filter(Boolean).join(" · ");
+    const combined = [sigHtml, meta ? `<i>${meta}</i>` : "", linkTags].filter(Boolean).join(" · ");
     if (combined) lines.push(`<p>${combined}</p>`);
   } else {
     if (meta) lines.push(`<p><i>${meta}</i></p>`);
     if (linkTags) lines.push(`<footer>${linkTags}</footer>`);
-  }
-  if (footer.signature) {
-    const ch = String(footer.signature).trim();
-    if (/^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(ch)) {
-      lines.push(`<p><a href="https://t.me/${ch.slice(1)}">${ch}</a></p>`);
-    } else if (ch && ch.toLowerCase() !== "off") {
-      lines.push(`<p>${escapeHtml(ch)}</p>`);
-    }
+    if (sigHtml) lines.push(`<p>${sigHtml}</p>`);
   }
   return lines.join("\n");
 }
@@ -255,20 +258,14 @@ function renderFooterClassic(footer) {
   const lines = [];
   const meta = [footer.date ? escapeHtml(footer.date) : "", footer.stats ? escapeHtml(footer.stats) : ""].filter(Boolean).join(" · ");
   const linkTags = (footer.links || []).map((l) => `<a href="${escapeHtml(l.url)}">${escapeHtml(l.label)}</a>`).join(" · ");
+  const sigHtml = formatFooterSignature(footer.signature);
   if (footer.inlineDateWithLinks) {
-    const combined = [meta ? `<i>${meta}</i>` : "", linkTags].filter(Boolean).join(" · ");
+    const combined = [sigHtml, meta ? `<i>${meta}</i>` : "", linkTags].filter(Boolean).join(" · ");
     if (combined) lines.push(combined);
   } else {
     if (meta) lines.push(`<i>${meta}</i>`);
     if (linkTags) lines.push(linkTags);
-  }
-  if (footer.signature) {
-    const ch = String(footer.signature).trim();
-    if (/^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(ch)) {
-      lines.push(`<a href="https://t.me/${ch.slice(1)}">${ch}</a>`);
-    } else if (ch && ch.toLowerCase() !== "off") {
-      lines.push(escapeHtml(ch));
-    }
+    if (sigHtml) lines.push(sigHtml);
   }
   return lines.join("\n");
 }

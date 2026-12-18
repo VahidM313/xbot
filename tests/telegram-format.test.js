@@ -691,4 +691,29 @@ describe("telegram unified MessageSpec format", () => {
     expect(renderRich(spec)).toContain("<p>\u200FGemini 4 Helium از گوگل</p>");
     expect(renderClassic(spec)).toContain("\u200FGemini 4 Helium از گوگل");
   });
+
+  test("inline channel footer renders signature before date on a single line", () => {
+    const spec = makeMessageSpec({
+      sections: [{ type: "text", text: "Hello" }],
+      footer: { date: "19 Dec, 2026 · 01:45", signature: "@XSlaveDev", inlineDateWithLinks: true },
+    });
+    expect(renderRich(spec)).toContain(
+      '<p><a href="https://t.me/XSlaveDev">@XSlaveDev</a> · <i>19 Dec, 2026 · 01:45</i></p>'
+    );
+    expect(renderClassic(spec)).toContain(
+      '<a href="https://t.me/XSlaveDev">@XSlaveDev</a> · <i>19 Dec, 2026 · 01:45</i>'
+    );
+
+    const dateOnly = makeMessageSpec({
+      sections: [{ type: "text", text: "Hello" }],
+      footer: { date: "19 Dec, 2026 · 01:45", signature: "off", inlineDateWithLinks: true },
+    });
+    expect(renderRich(dateOnly)).toContain("<p><i>19 Dec, 2026 · 01:45</i></p>");
+
+    const sigOnly = makeMessageSpec({
+      sections: [{ type: "text", text: "Hello" }],
+      footer: { signature: "@XSlaveDev", inlineDateWithLinks: true },
+    });
+    expect(renderRich(sigOnly)).toContain('<p><a href="https://t.me/XSlaveDev">@XSlaveDev</a></p>');
+  });
 });
