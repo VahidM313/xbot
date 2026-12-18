@@ -6,8 +6,19 @@ export const FX_ATTEMPTS = 2;
 const THREAD_MARKER_RE = /(?:^|\s)(?:\d+\s*\/\s*\d*|\d+\.)(?:\s|$)|🧵|\bthread\b/i;
 
 const statusCache = new Map();
+const threadCache = new Map();
 const STATUS_CACHE_MS = 10 * 60 * 1000;
 const STATUS_CACHE_MAX = 200;
+
+function seedStatusCache(posts) {
+  const now = Date.now();
+  for (const post of posts || []) {
+    const id = post?.id ? String(post.id) : "";
+    if (!id || statusCache.has(id)) continue;
+    statusCache.set(id, { at: now, value: Promise.resolve(post) });
+    if (statusCache.size > STATUS_CACHE_MAX) statusCache.delete(statusCache.keys().next().value);
+  }
+}
 
 export function fetchStatus(tweetId) {
   const key = String(tweetId);
@@ -24,6 +35,7 @@ export function fetchStatus(tweetId) {
 
 export function clearStatusCache() {
   statusCache.clear();
+  threadCache.clear();
 }
 
 async function fetchStatusUncached(tweetId) {
@@ -45,7 +57,23 @@ export function repliedToId(post) {
   return id ? String(id) : null;
 }
 
-export async function fetchThread(tweetId, { attempts = 2 } = {}) {
+export function fetchThread(tweetId, { attempts = 2, cache = false } = {}) {
+  const key = String(tweetId);
+  const hit = threadCache.get(key);
+  if (hit && Date.now() - hit.at < STATUS_CACHE_MS) return hit.value;
+  const value = fetchThreadUncached(key, attempts).then((res) => {
+    if (!res.length) threadCache.delete(key);
+    else if (cache) seedStatusCache(res);
+    return res;
+  });
+  if (cache) {
+    threadCache.set(key, { at: Date.now(), value });
+    if (threadCache.size > STATUS_CACHE_MAX) threadCache.delete(threadCache.keys().next().value);
+  }
+  return value;
+}
+
+async function fetchThreadUncached(tweetId, attempts = 2) {
   let data = null;
   for (let attempt = 0; attempt < attempts && !(data?.thread || data?.status || data?.tweet); attempt++) {
     data = await fetchJson(`https://api.fxtwitter.com/2/thread/${tweetId}`);
@@ -170,12 +198,20 @@ export async function resolveQuoteChain(rootTweet) {
     if (nextId && seen.has(nextId)) break;
 
     if (nextId) {
-      const qThread = await fetchThread(nextId, { attempts: 1 }).catch(() => []);
-      if (qThread.length > 1) {
-        const head = qThread[0];
-        nextNode = { ...head, ...(!head?.quote && nextNode?.quote ? { quote: nextNode.quote } : {}), _thread: qThread };
-      } else if ((!nextNode.text && !nextNode.media && !nextNode.article) || !nextNode.quote) {
-        const hydrated = qThread[0] || (await fetchStatus(nextId));
+      const isDirectQuote = chain.length === 1;
+      const hasContent = Boolean(nextNode.text || nextNode.media || nextNode.article);
+      const hasMoreRoom = chain.length + 1 < MAX_QUOTE_DEPTH;
+      if (isDirectQuote) {
+        const qThread = await fetchThread(nextId, { attempts: 1, cache: true }).catch(() => []);
+        if (qThread.length > 1) {
+          const head = qThread[0];
+          nextNode = { ...head, ...(!head?.quote && nextNode?.quote ? { quote: nextNode.quote } : {}), _thread: qThread };
+        } else if (!hasContent || (!nextNode.quote && hasMoreRoom)) {
+          const hydrated = qThread[0] || (await fetchStatus(nextId));
+          if (hydrated) nextNode = hydrated;
+        }
+      } else if (!hasContent || (!nextNode.quote && hasMoreRoom)) {
+        const hydrated = await fetchStatus(nextId);
         if (hydrated) nextNode = hydrated;
       }
     }

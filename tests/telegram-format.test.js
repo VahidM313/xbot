@@ -151,7 +151,7 @@ describe("telegram unified MessageSpec format", () => {
     const html = calls[0].body.rich_message.html;
     expect(html).toContain("<b>Gov</b> 🏛️");
     expect(html).toContain("<p>Tweet one</p>\n<p> </p>\n<p>Tweet two</p>");
-    expect(html).toContain("<blockquote>\n<p>𝕏 <b>Q</b> · <a href=\"https://x.com/q\">@q</a></p>\n<p>Quoted pic</p>\n<tg-slideshow><img src=\"https://img/q.jpg\"/></tg-slideshow>\n<cite>Quote</cite>\n</blockquote>");
+    expect(html).toContain("<blockquote>\n<p>𝕏 <b>Q</b> · <a href=\"https://x.com/q\">@q</a></p>\n<p> </p>\n<p>Quoted pic</p>\n<tg-slideshow><img src=\"https://img/q.jpg\"/></tg-slideshow>\n<cite>Quote</cite>\n</blockquote>");
     expect(html).not.toContain("<hr/>");
     expect(html).not.toContain("Original");
   });

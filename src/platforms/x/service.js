@@ -49,6 +49,8 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
       Promise.all(rawThread.map(async (p) => (p?.article ? { ...p, article: await fetchFullArticle(p.article, p, null) } : p))),
       Promise.all(rawThread.map((p) => (p?.quote ? resolveQuoteChain(p).catch(() => [p]) : [p]))),
       topReplies > 0 ? fetchReplies(rawThread[0].id, { want: topReplies, author: rawThread[0]?.author?.screen_name }) : null,
+      attachTranslations(rawThread),
+      ...rawThread.map((n) => markSilentVideos(n)),
     ]);
     const replyList = Array.isArray(repliesInfo)
       ? repliesInfo.sort((a, b) => (Number(b.likes) || 0) - (Number(a.likes) || 0)).slice(0, topReplies)
@@ -57,8 +59,9 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
     const fullReplyChains = replyChains.map((c, i) => [replyList[i], ...c.slice(1)]);
 
     const fullChains = chains.map((c, i) => [thread[i], ...c.slice(1)]);
-    const all = [...expandChainNodes(fullChains), ...expandChainNodes(fullReplyChains)];
-    await Promise.all([attachTranslations(all), ...all.map((n) => markSilentVideos(n))]);
+    const allTrans = [...expandChainNodes(fullChains), ...expandChainNodes(fullReplyChains)];
+    const silentTargets = [...fullChains.flat(), ...fullReplyChains.flat()].filter(Boolean);
+    await Promise.all([attachTranslations(allTrans), ...silentTargets.map((n) => markSilentVideos(n))]);
     return { platform: "x", kind: "thread", thread, chains: fullChains, topReplyChains: fullReplyChains, target };
   }
 
@@ -73,6 +76,8 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
     resolveQuoteChain(post).catch(() => [post]),
     withParent && parentId ? fetchStatus(parentId).catch(() => null) : null,
     topReplies > 0 ? fetchReplies(post.id, { want: topReplies, author: post?.author?.screen_name }) : null,
+    attachTranslations([post]),
+    markSilentVideos(post),
   ]);
 
   const replyList = Array.isArray(repliesInfo)
@@ -81,8 +86,9 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
   const replyChains = await Promise.all(replyList.map((r) => (r?.quote ? resolveQuoteChain(r).catch(() => [r]) : [r])));
   const fullReplyChains = replyChains.map((c, i) => [replyList[i], ...c.slice(1)]);
 
-  const allNodes = [...expandChainNodes([chain]), ...(parent ? [parent] : []), ...expandChainNodes(fullReplyChains)];
-  await Promise.all([attachTranslations(allNodes), ...allNodes.map((n) => markSilentVideos(n))]);
+  const allTrans = [...expandChainNodes([chain]), ...(parent ? [parent] : []), ...expandChainNodes(fullReplyChains)];
+  const silentTargets = [...chain, ...(parent ? [parent] : []), ...fullReplyChains.flat()].filter(Boolean);
+  await Promise.all([attachTranslations(allTrans), ...silentTargets.map((n) => markSilentVideos(n))]);
 
   return {
     platform: "x",

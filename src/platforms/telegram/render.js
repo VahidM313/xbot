@@ -133,26 +133,32 @@ function renderClassicTable(headers, rows) {
 
 function renderQuoteRich(s) {
   const isExp = Boolean(s.collapsed || s.expandable || String(s.text || "").length > 420);
-  const parts = [];
-  if (s.headerHtml) parts.push(`<p>${s.headerHtml}</p>`);
-  if (s.translation) parts.push(`<p><i>Translated from ${escapeHtml(s.translation)}:</i></p>`);
+  const contentParts = [];
+  if (s.translation) contentParts.push(`<p><i>Translated from ${escapeHtml(s.translation)}:</i></p>`);
   const body = textToRichParagraphs(s.text);
-  if (body) parts.push(body);
+  if (body) contentParts.push(body);
   if (s.media?.length) {
     const mediaHtml = renderRichMediaHtml(s.media);
-    if (mediaHtml) parts.push(mediaHtml);
+    if (mediaHtml) contentParts.push(mediaHtml);
   }
   if (s.article) {
     const artBody = textToRichParagraphs(s.article.preview_text || s.article.text || "");
-    parts.push(`<details open><summary>Article: ${escapeHtml(s.article.title || "Article")}</summary>\n${artBody}\n</details>`);
+    contentParts.push(`<details open><summary>Article: ${escapeHtml(s.article.title || "Article")}</summary>\n${artBody}\n</details>`);
   }
   if (s.details?.richBody) {
-    parts.push(`<details${s.details.open ? " open" : ""}><summary>${escapeHtml(s.details.summary || "Show more")}</summary>\n${s.details.richBody}\n</details>`);
+    contentParts.push(`<details${s.details.open ? " open" : ""}><summary>${escapeHtml(s.details.summary || "Show more")}</summary>\n${s.details.richBody}\n</details>`);
   }
   for (const child of s.children || []) {
-    if (child) parts.push(renderQuoteRich(child));
+    if (child) contentParts.push(renderQuoteRich(child));
   }
-  if (s.commandHtml) parts.push(`<p>${s.commandHtml}</p>`);
+  if (s.commandHtml) contentParts.push(`<p>${s.commandHtml}</p>`);
+
+  const parts = [];
+  if (s.headerHtml) {
+    parts.push(`<p>${s.headerHtml}</p>`);
+    if (contentParts.length > 0) parts.push(RICH_GAP);
+  }
+  parts.push(...contentParts);
   if (s.citeHtml) parts.push(`<cite>${s.citeHtml}</cite>`);
   return `<blockquote${isExp ? " expandable" : ""}>\n${parts.join("\n")}\n</blockquote>`;
 }
