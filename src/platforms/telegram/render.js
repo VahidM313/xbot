@@ -246,10 +246,7 @@ export function renderRich(spec) {
   }
 
   const headerHtml = renderHeaderHtml(spec?.header);
-  if (headerHtml) {
-    tokens.push({ html: `<p>${headerHtml}</p>`, mode: mediaFirstIdx !== -1 ? "tight" : "normal" });
-    tokens.push({ html: "", mode: "tightNext" });
-  }
+  if (headerHtml) tokens.push({ html: `<p>${headerHtml}</p>`, mode: mediaFirstIdx !== -1 ? "tight" : "normal" });
 
   for (let idx = 0; idx < sections.length; idx++) {
     if (idx === mediaFirstIdx) continue;
@@ -324,6 +321,7 @@ export function renderRich(spec) {
 export function renderClassic(spec) {
   const blocks = [];
   const headerHtml = renderHeaderHtml(spec?.header);
+  if (headerHtml) blocks.push(headerHtml);
 
   for (const s of spec?.sections || []) {
     if (s.type === "threadBreak" || s.type === "gap") continue;
@@ -352,10 +350,7 @@ export function renderClassic(spec) {
 
   const footer = renderFooterClassic(spec?.footer);
   if (footer) blocks.push(footer);
-  const body = blocks.filter(Boolean).join("\n\n");
-  if (!headerHtml) return body;
-  if (!body) return headerHtml;
-  return `${headerHtml}${spec?.options?.tightHeader ? "\n" : "\n\n"}${body}`;
+  return blocks.filter(Boolean).join("\n\n");
 }
 
 export function collectSpecMedia(spec) {

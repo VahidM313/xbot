@@ -80,7 +80,6 @@ describe("telegram unified MessageSpec format", () => {
     expect(calls[0].method).toBe("sendRichMessage");
     const html = calls[0].body.rich_message.html;
     expect(html.startsWith("<p>𝕏 <b>Alice</b> 🔹")).toBe(true);
-    expect(html).toContain("@alice</a></p>\n<p>Hello world</p>");
     expect(html).toContain("<b>Corp</b> 🔸");
   });
 
