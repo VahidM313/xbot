@@ -61,8 +61,10 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
     const replyList = Array.isArray(repliesInfo)
       ? repliesInfo.sort((a, b) => (Number(b.likes) || 0) - (Number(a.likes) || 0)).slice(0, topReplies)
       : [];
-    const replyChains = await Promise.all(replyList.map((r) => (r?.quote ? resolveQuoteChain(r).catch(() => [r]) : [r])));
-    const fullReplyChains = replyChains.map((c, i) => [replyList[i], ...c.slice(1)]);
+    const replyChains = await Promise.all(
+      replyList.map((r) => (r?.quote ? resolveQuoteChain(r, { resolveQuotedThreads: false, maxDepth: 2 }).catch(() => [r]) : [r]))
+    );
+    const fullReplyChains = replyChains.map((c, i) => [replyList[i], ...c.slice(1, 2)]);
 
     const fullChains = chains.map((c, i) => [thread[i], ...c.slice(1)]);
     const allTrans = [...expandChainNodes(fullChains), ...expandChainNodes(fullReplyChains)];
@@ -78,7 +80,7 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
   }
 
   const parentId = repliedToId(post);
-  const [chain, parent, repliesInfo] = await Promise.all([
+  const [chain, rawParent, repliesInfo] = await Promise.all([
     resolveQuoteChain(post).catch(() => [post]),
     withParent && parentId ? fetchStatus(parentId).catch(() => null) : null,
     topReplies > 0 ? fetchReplies(post.id, { want: topReplies, author: post?.author?.screen_name }) : null,
@@ -86,14 +88,24 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
     markSilentVideos(post),
   ]);
 
+  const parentChain = rawParent?.quote
+    ? await resolveQuoteChain(rawParent, { resolveQuotedThreads: false, maxDepth: 2 }).catch(() => [rawParent])
+    : rawParent
+      ? [rawParent]
+      : null;
+  const parent = parentChain ? { ...parentChain[0], ...(parentChain.length > 1 ? { _quoteChain: parentChain } : {}) } : null;
+
   const replyList = Array.isArray(repliesInfo)
     ? repliesInfo.sort((a, b) => (Number(b.likes) || 0) - (Number(a.likes) || 0)).slice(0, topReplies)
     : [];
-  const replyChains = await Promise.all(replyList.map((r) => (r?.quote ? resolveQuoteChain(r).catch(() => [r]) : [r])));
-  const fullReplyChains = replyChains.map((c, i) => [replyList[i], ...c.slice(1)]);
+  const replyChains = await Promise.all(
+    replyList.map((r) => (r?.quote ? resolveQuoteChain(r, { resolveQuotedThreads: false, maxDepth: 2 }).catch(() => [r]) : [r]))
+  );
+  const fullReplyChains = replyChains.map((c, i) => [replyList[i], ...c.slice(1, 2)]);
 
-  const allTrans = [...expandChainNodes([chain]), ...(parent ? [parent] : []), ...expandChainNodes(fullReplyChains)];
-  const silentTargets = [...chain, ...(parent ? [parent] : []), ...fullReplyChains.flat()].filter(Boolean);
+  const parentNodes = parentChain || [];
+  const allTrans = [...expandChainNodes([chain]), ...parentNodes, ...expandChainNodes(fullReplyChains)];
+  const silentTargets = [...chain, ...parentNodes, ...fullReplyChains.flat()].filter(Boolean);
   await Promise.all([attachTranslations(allTrans), ...silentTargets.map((n) => markSilentVideos(n))]);
 
   return {

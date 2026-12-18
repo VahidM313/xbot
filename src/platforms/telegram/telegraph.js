@@ -79,7 +79,7 @@ function buildThreadNodes(chains, xUrl) {
   chains.forEach((chain, idx) => {
     if (idx > 0) nodes.push({ tag: "hr" });
     appendTweetNodes(nodes, chain[0]);
-    for (const quoted of chain.slice(1).filter(Boolean)) {
+    for (const quoted of chain.slice(1, 3).filter(Boolean)) {
       const qAuthor = quoted?.author?.name || quoted?.author?.screen_name || "Unknown";
       const qHandle = quoted?.author?.screen_name ? ` (@${quoted.author.screen_name})` : "";
       const qPosts = quoted._thread?.length > 1 ? quoted._thread : [quoted];
@@ -90,10 +90,14 @@ function buildThreadNodes(chains, xUrl) {
           if (m.type === "photo") nodes.push({ tag: "figure", children: [{ tag: "img", attrs: { src: m.url } }] });
           else nodes.push({ tag: "figure", children: [{ tag: "video", attrs: { src: m.linkUrl || m.url } }] });
         }
-        for (const nestedQ of (qp._quoteChain?.slice(1) || (qp.quote ? [qp.quote] : [])).filter(Boolean)) {
+        for (const nestedQ of (qp._quoteChain?.slice(1, 2) || (qp.quote ? [qp.quote] : [])).filter(Boolean)) {
           const nAuthor = nestedQ?.author?.name || nestedQ?.author?.screen_name || "Unknown";
           const nHandle = nestedQ?.author?.screen_name ? ` (@${nestedQ.author.screen_name})` : "";
           nodes.push({ tag: "blockquote", children: [`${nAuthor}${nHandle}: ${displayText(nestedQ)}`] });
+          for (const m of extractXMediaItems(nestedQ)) {
+            if (m.type === "photo") nodes.push({ tag: "figure", children: [{ tag: "img", attrs: { src: m.url } }] });
+            else nodes.push({ tag: "figure", children: [{ tag: "video", attrs: { src: m.linkUrl || m.url } }] });
+          }
         }
       }
     }

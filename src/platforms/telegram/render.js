@@ -132,21 +132,26 @@ function renderClassicTable(headers, rows) {
 }
 
 function renderQuoteRich(s) {
-  const isExp = Boolean(s.collapsed || s.expandable || String(s.text || "").length > 420);
+  const isExp = Boolean(s.collapsed || s.expandable || (!s.sections?.length && String(s.text || "").length > 420));
   const contentParts = [];
-  if (s.translation) contentParts.push(`<p><i>Translated from ${escapeHtml(s.translation)}:</i></p>`);
-  const body = textToRichParagraphs(s.text);
-  if (body) contentParts.push(body);
-  if (s.media?.length) {
-    const mediaHtml = renderRichMediaHtml(s.media);
-    if (mediaHtml) contentParts.push(mediaHtml);
-  }
-  if (s.article) {
-    const artBody = textToRichParagraphs(s.article.preview_text || s.article.text || "");
-    contentParts.push(`<details open><summary>Article: ${escapeHtml(s.article.title || "Article")}</summary>\n${artBody}\n</details>`);
-  }
-  if (s.details?.richBody) {
-    contentParts.push(`<details${s.details.open ? " open" : ""}><summary>${escapeHtml(s.details.summary || "Show more")}</summary>\n${s.details.richBody}\n</details>`);
+  if (s.sections?.length) {
+    const bodyHtml = renderRich({ sections: s.sections });
+    if (bodyHtml) contentParts.push(bodyHtml);
+  } else {
+    if (s.translation) contentParts.push(`<p><i>Translated from ${escapeHtml(s.translation)}:</i></p>`);
+    const body = textToRichParagraphs(s.text);
+    if (body) contentParts.push(body);
+    if (s.media?.length) {
+      const mediaHtml = renderRichMediaHtml(s.media);
+      if (mediaHtml) contentParts.push(mediaHtml);
+    }
+    if (s.article) {
+      const artBody = textToRichParagraphs(s.article.preview_text || s.article.text || "");
+      contentParts.push(`<details open><summary>Article: ${escapeHtml(s.article.title || "Article")}</summary>\n${artBody}\n</details>`);
+    }
+    if (s.details?.richBody) {
+      contentParts.push(`<details${s.details.open ? " open" : ""}><summary>${escapeHtml(s.details.summary || "Show more")}</summary>\n${s.details.richBody}\n</details>`);
+    }
   }
   for (const child of s.children || []) {
     if (child) contentParts.push(renderQuoteRich(child));
@@ -164,23 +169,34 @@ function renderQuoteRich(s) {
 }
 
 function flattenQuoteClassic(s, depth = 0) {
-  const tr = s.translation ? `<i>Translated from ${escapeHtml(s.translation)}:</i>` : "";
-  const body = escapeHtml(String(s.text || "").trim());
   const head = s.headerHtml ? `${depth > 0 ? "── " : ""}${s.headerHtml}` : "";
   const cmd = s.commandHtml ? s.commandHtml : "";
-  const own = [head, [tr, body].filter(Boolean).join("\n"), s.details?.classicBody || "", cmd].filter(Boolean).join("\n\n");
+  let bodyPart = "";
+  if (s.sections?.length) {
+    bodyPart = renderClassic({ sections: s.sections });
+  } else {
+    const tr = s.translation ? `<i>Translated from ${escapeHtml(s.translation)}:</i>` : "";
+    const body = escapeHtml(String(s.text || "").trim());
+    bodyPart = [[tr, body].filter(Boolean).join("\n"), s.details?.classicBody || ""].filter(Boolean).join("\n\n");
+  }
+  const own = [head, bodyPart, cmd].filter(Boolean).join("\n\n");
   const kids = (s.children || []).filter(Boolean).map((c) => flattenQuoteClassic(c, depth + 1));
   return [own, ...kids].filter(Boolean).join("\n\n");
 }
 
 function collectQuoteMedia(s) {
   if (!s) return [];
-  return [...(s.media || []), ...(s.details?.media || []), ...(s.children || []).flatMap(collectQuoteMedia)];
+  return [
+    ...(s.media || []),
+    ...(s.details?.media || []),
+    ...(s.sections?.length ? collectSpecMedia({ sections: s.sections }) : []),
+    ...(s.children || []).flatMap(collectQuoteMedia),
+  ];
 }
 
 function quoteHasRichContent(s) {
   if (!s) return false;
-  return Boolean(s.collapsed || s.media?.length || s.article || s.details || s.commandHtml || s.children?.length || s.citeHtml);
+  return Boolean(s.collapsed || s.media?.length || s.article || s.details || s.sections?.length || s.commandHtml || s.children?.length || s.citeHtml);
 }
 
 function renderHeaderHtml(header) {

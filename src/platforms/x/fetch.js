@@ -208,7 +208,7 @@ export async function resolveQuoteChain(rootTweet, { resolveQuotedThreads = true
           const rest = await Promise.all(
             qThread.slice(1).map(async (p) => {
               if (!p?.quote) return p;
-              const qc = await resolveQuoteChain(p, { resolveQuotedThreads: false, maxDepth }).catch(() => [p]);
+              const qc = await resolveQuoteChain(p, { resolveQuotedThreads: false, maxDepth: 2 }).catch(() => [p]);
               return qc.length > 1 ? { ...p, _quoteChain: qc } : p;
             })
           );

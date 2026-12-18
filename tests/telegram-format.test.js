@@ -456,7 +456,7 @@ describe("telegram unified MessageSpec format", () => {
   });
 
   test("quoted thread collapses tweet 2+ inside Show more when fitting, falls back to /t_<id> on overflow, expands in Telegraph, and resolves /t_<id>", async () => {
-    // 1. Fits inside single Rich message -> tweet 1 visible, tweets 2..3 collapsed in <details>Show more</details> inside <blockquote>
+    // 1. Short quoted thread (<=650 chars, <=1 media) renders inline; long/multi-media quoted thread applies unified Show more & media-first priority
     const fitCalls = captureTelegram();
     const qAuthor = { name: "QAuthor", screen_name: "qa" };
     const qThread = [
@@ -471,20 +471,70 @@ describe("telegram unified MessageSpec format", () => {
       {
         platform: "x",
         kind: "post",
-        post: { id: "8000", text: "Check this thread", author: { name: "Main", screen_name: "main" } },
+        post: { id: "8000", text: "Check this short thread", author: { name: "Main", screen_name: "main" } },
         chain: [
-          { id: "8000", text: "Check this thread", author: { name: "Main", screen_name: "main" } },
+          { id: "8000", text: "Check this short thread", author: { name: "Main", screen_name: "main" } },
           { ...qThread[0], _thread: qThread },
         ],
         target: { xUrl: "https://x.com/main/status/8000" },
       }
     );
     expect(fitCalls[0].method).toBe("sendRichMessage");
-    const fitHtml = fitCalls[0].body.rich_message.html;
-    expect(fitHtml).toContain("Quoted tweet 1");
-    expect(fitHtml).toContain("<details><summary>Show more</summary>\n<p>Quoted tweet 2</p>\n<p> </p>\n<p>Quoted tweet 3</p>\n</details>");
+    const shortFitHtml = fitCalls[0].body.rich_message.html;
+    expect(shortFitHtml).toContain("Quoted tweet 1");
+    expect(shortFitHtml).toContain("Quoted tweet 3");
+    expect(shortFitHtml).not.toContain("<details>");
+    expect(shortFitHtml).toContain("<cite>Quoted Thread</cite>");
+
+    const mediaLongCalls = captureTelegram();
+    const mediaQThread = [
+      { id: "7101", text: "First part ".repeat(35).trim(), author: qAuthor, media: { photos: [{ url: "https://img/q1.jpg" }] } },
+      { id: "7102", text: "Second part ".repeat(35).trim(), author: qAuthor },
+    ];
+    await presentX(
+      { BOT_TOKEN: "1:t" },
+      100,
+      { message_id: 301 },
+      {
+        platform: "x",
+        kind: "post",
+        post: { id: "8010", text: "Check long media quote thread", author: { name: "Main", screen_name: "main" } },
+        chain: [
+          { id: "8010", text: "Check long media quote thread", author: { name: "Main", screen_name: "main" } },
+          { ...mediaQThread[0], _thread: mediaQThread },
+        ],
+        target: { xUrl: "https://x.com/main/status/8010" },
+      }
+    );
+    const fitHtml = mediaLongCalls[0].body.rich_message.html;
+    expect(fitHtml).toContain("<tg-slideshow><img src=\"https://img/q1.jpg\"/></tg-slideshow>");
+    expect(fitHtml.indexOf("https://img/q1.jpg")).toBeLessThan(fitHtml.indexOf("First part"));
+    expect(fitHtml.indexOf("First part")).toBeLessThan(fitHtml.indexOf("<details><summary>Show more</summary>"));
+    expect(fitHtml).toContain("Second part");
     expect(fitHtml).toContain("<cite>Quoted Thread</cite>");
-    expect(fitHtml).not.toContain("/t_7001");
+    expect(fitHtml).not.toContain("/t_7101");
+
+    // Cap nested quotes strictly to 2 quote levels (main -> quote1 -> quote2, never depth 3)
+    const capCalls = captureTelegram();
+    await presentX(
+      { BOT_TOKEN: "1:t" },
+      100,
+      { message_id: 302 },
+      {
+        platform: "x",
+        kind: "post",
+        post: { id: "8020", text: "Root post", author: { name: "Main", screen_name: "main" } },
+        chain: [
+          { id: "8020", text: "Root post", author: { name: "Main", screen_name: "main" } },
+          { id: "8021", text: "Level 1", author: qAuthor },
+          { id: "8022", text: "Level 2", author: qAuthor },
+          { id: "8023", text: "Level 3 forbidden", author: qAuthor },
+        ],
+        target: { xUrl: "https://x.com/main/status/8020" },
+      }
+    );
+    expect(capCalls[0].body.rich_message.html).toContain("Level 2");
+    expect(capCalls[0].body.rich_message.html).not.toContain("Level 3 forbidden");
 
     // 2. Quoted thread pushes message past 30k limit -> tweet 1 + /t_<id> command link (no Telegraph / no split)
     const overflowCalls = captureTelegram();
@@ -625,6 +675,5 @@ describe("telegram unified MessageSpec format", () => {
     await presentX({ BOT_TOKEN: "1:t" }, 100, { message_id: 35 }, resolved);
     const nestedHtml = nestedThreadCalls[0].body.rich_message.html;
     expect(nestedHtml).toContain("Inner quote inside thread");
-    expect(nestedHtml).toContain("<details><summary>Show more</summary>");
   });
 });

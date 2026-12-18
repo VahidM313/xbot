@@ -94,54 +94,54 @@ function buildQuoteSection(
   const tr = getTranslation(node);
   const media = extractXMediaItems(node);
   const isReply = node._via === "reply";
-  const qThread = !isReply && node?._thread?.length > 1 ? node._thread : null;
-  const isExp = collapsed ?? (depth >= 2 || text.length > 420);
+  const qThread = !isReply && depth < 2 && node?._thread?.length > 1 ? node._thread : null;
+  const parentQuoteNodes = isReply && depth < 2 && node?._quoteChain?.length > 1 ? node._quoteChain.slice(1, 2) : [];
+  const childNodes = depth < 2 ? (rest.length > 0 ? rest.slice(0, 1) : parentQuoteNodes) : [];
 
-  let details = null;
+  let sections = null;
   let commandHtml = "";
+  let totalThreadChars = text.length;
   if (qThread) {
     if (includeQuotedThread) {
-      const restSections = buildUnifiedThreadSections(
-        qThread.slice(1).map((p) => (p?._quoteChain?.length ? p._quoteChain : p?.quote ? [p, p.quote] : [p])),
-        { useShowMore: false, includeQuotedThread: false, channel, botUsername }
-      );
-      if (restSections.length > 0) {
-        const restSpec = makeMessageSpec({ sections: restSections });
-        details = {
-          summary: "Show more",
-          richBody: renderRich(restSpec),
-          classicBody: renderClassic(restSpec),
-          media: collectSpecMedia(restSpec),
-          open: false,
-        };
-      }
+      const qChains = qThread.map((p, idx) => {
+        if (idx === 0 && childNodes.length > 0) return [p, childNodes[0]];
+        if (p?._quoteChain?.length) return p._quoteChain.slice(0, 2);
+        return p?.quote ? [p, p.quote] : [p];
+      });
+      totalThreadChars = qThread.reduce((sum, p) => sum + displayText(p).length, 0);
+      sections = buildUnifiedThreadSections(qChains, {
+        useShowMore: true,
+        includeQuotedThread: false,
+        channel,
+        botUsername,
+        quoteDepth: depth,
+      });
     } else {
       commandHtml = quotedThreadLinkHtml(node.id, { channel, botUsername });
     }
   }
 
+  const hasShowMore = Boolean(sections?.some((s) => s.type === "details" && s.summary === "Show more"));
+  const isExp = collapsed ?? (depth >= 2 || (!hasShowMore && totalThreadChars > 420));
+
   const defaultCite = isReply
     ? "Replying to"
     : qThread
-      ? rest.length > 0 || depth > 1
+      ? childNodes.length > 0 || depth > 1
         ? `Quoted Thread L${depth}`
         : "Quoted Thread"
-      : rest.length > 0 || depth > 1
+      : childNodes.length > 0 || depth > 1
         ? `Quote L${depth}`
         : "Quote";
 
   return {
     type: "quote",
     headerHtml: xHeaderHtml(node, { label: label || (isReply ? "Replying to" : "") }),
-    text,
-    translation: tr?.sourceName || null,
-    media,
-    article: node.article || null,
-    details,
+    ...(sections ? { sections } : { text, translation: tr?.sourceName || null, media, article: node.article || null }),
     commandHtml,
     children:
-      rest.length > 0
-        ? [buildQuoteSection(rest, depth + 1, { includeQuotedThread, channel, botUsername })]
+      !sections && childNodes.length > 0
+        ? [buildQuoteSection(childNodes, depth + 1, { includeQuotedThread, channel, botUsername })]
         : [],
     collapsed: isExp,
     citeHtml: citeHtml ?? defaultCite,
@@ -172,7 +172,7 @@ function buildPostSpec(
   } = {}
 ) {
   const head = chain[0];
-  const quoteNodes = chain.slice(1).filter(Boolean);
+  const quoteNodes = chain.slice(1, 3).filter(Boolean);
   const sections = [];
   appendNodeSections(sections, head);
   if (quoteNodes.length > 0) {
@@ -225,10 +225,10 @@ function splitFirstParagraph(text, limit) {
 
 function buildUnifiedThreadSections(
   chainsSlice,
-  { useShowMore = true, includeQuotedThread = true, channel = null, botUsername = "" } = {}
+  { useShowMore = true, includeQuotedThread = true, channel = null, botUsername = "", quoteDepth = 0 } = {}
 ) {
   const units = [];
-  for (const ch of chainsSlice) {
+  chainsSlice.forEach((ch, postIndex) => {
     const post = ch[0];
     const tr = getTranslation(post);
     const raw = String(displayText(post) ?? "").replace(/\r\n?/g, "\n").trim();
@@ -238,23 +238,27 @@ function buildUnifiedThreadSections(
         paras.forEach((p, idx) => {
           units.push({
             kind: "text",
+            postIndex,
             chars: p.length,
+            mediaCount: 0,
             section: { type: "text", text: p, translation: idx === 0 ? tr?.sourceName || null : null },
           });
         });
       } else if (tr) {
-        units.push({ kind: "text", chars: 0, section: { type: "text", text: "", translation: tr.sourceName } });
+        units.push({ kind: "text", postIndex, chars: 0, mediaCount: 0, section: { type: "text", text: "", translation: tr.sourceName } });
       }
     }
     const media = extractXMediaItems(post);
     if (media.length > 0) {
-      units.push({ kind: "media", chars: 120, section: { type: "media", items: media } });
+      units.push({ kind: "media", postIndex, chars: 0, mediaCount: media.length, section: { type: "media", items: media } });
     }
     if (post?.article) {
       const body = post.article.preview_text || post.article.text || "";
       units.push({
         kind: "article",
+        postIndex,
         chars: body.length,
+        mediaCount: 0,
         section: {
           type: "details",
           summary: `Article: ${post.article.title || "Article"}`,
@@ -264,55 +268,84 @@ function buildUnifiedThreadSections(
         },
       });
     }
-    const quoteNodes = ch.slice(1).filter(Boolean);
+    const quoteNodes = quoteDepth < 2 ? ch.slice(1, 3 - quoteDepth).filter(Boolean) : [];
     if (quoteNodes.length > 0) {
+      const section = buildQuoteSection(quoteNodes, quoteDepth + 1, { includeQuotedThread, channel, botUsername });
       units.push({
         kind: "quote",
+        postIndex,
         chars: displayText(quoteNodes[0]).length,
-        section: buildQuoteSection(quoteNodes, 1, { includeQuotedThread, channel, botUsername }),
+        mediaCount: collectSpecMedia({ sections: [section] }).length,
+        section,
       });
     }
-  }
+  });
 
   const totalTextChars = units.filter((u) => u.kind === "text").reduce((s, u) => s + u.chars, 0);
-  const totalMedia = units.filter((u) => u.kind === "media").reduce((s, u) => s + (u.section.items?.length || 0), 0);
+  const totalMedia = units.reduce((s, u) => s + (u.mediaCount || 0), 0);
   const shouldFold = useShowMore && (totalTextChars > THREAD_SHOW_MORE_MIN_CHARS || totalMedia > 1);
   if (!shouldFold) return units.map((u) => u.section);
+
+  const orderedUnits = [...units];
+  const firstMediaIdx = orderedUnits.findIndex((u) => u.kind === "media" && u.postIndex === 0);
+  if (firstMediaIdx > 0) {
+    const [leadMedia] = orderedUnits.splice(firstMediaIdx, 1);
+    orderedUnits.unshift(leadMedia);
+  }
 
   const visible = [];
   const hidden = [];
   let used = 0;
   let moved = false;
+  let hasText = false;
+  let hasMedia = false;
 
-  for (const u of units) {
+  for (const u of orderedUnits) {
     if (moved) {
       hidden.push(u.section);
       continue;
     }
-    if (u.kind === "text" && used + u.chars > THREAD_PREVIEW_CHARS) {
-      const remaining = THREAD_PREVIEW_CHARS - used;
-      if (visible.length === 0 && u.section.text.length > Math.max(180, remaining) + 80) {
-        const [headText, tailText] = splitFirstParagraph(u.section.text, remaining);
-        visible.push({ ...u.section, text: `${headText}…` });
-        hidden.push({ type: "text", text: `…${tailText}` });
-        moved = true;
-        continue;
+    if (u.kind === "text") {
+      if (used + u.chars > THREAD_PREVIEW_CHARS) {
+        const remaining = THREAD_PREVIEW_CHARS - used;
+        if (!hasText && u.section.text.length > Math.max(180, remaining) + 80) {
+          const [headText, tailText] = splitFirstParagraph(u.section.text, remaining);
+          visible.push({ ...u.section, text: `${headText}…` });
+          hidden.push({ type: "text", text: `…${tailText}` });
+          hasText = true;
+          moved = true;
+          continue;
+        }
+        if (hasText) {
+          moved = true;
+          hidden.push(u.section);
+          continue;
+        }
       }
-      if (visible.length > 0) {
-        moved = true;
-        hidden.push(u.section);
-        continue;
-      }
+      visible.push(u.section);
+      used += u.chars;
+      hasText = true;
+      continue;
     }
-    if (u.kind === "media" && used >= THREAD_PREVIEW_CHARS * 0.9 && visible.length > 0) {
-      if (visible.some((s) => s.type === "media")) {
+    if (u.kind === "media") {
+      if (hasMedia) {
         moved = true;
         hidden.push(u.section);
         continue;
       }
+      visible.push(u.section);
+      used += u.chars;
+      hasMedia = true;
+      continue;
+    }
+    if ((u.mediaCount > 0 && hasMedia) || (hasText && used + u.chars > THREAD_PREVIEW_CHARS)) {
+      moved = true;
+      hidden.push(u.section);
+      continue;
     }
     visible.push(u.section);
     used += u.chars;
+    if (u.mediaCount > 0) hasMedia = true;
   }
 
   if (hidden.length > 0) {
