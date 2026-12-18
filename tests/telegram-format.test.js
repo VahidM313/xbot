@@ -177,7 +177,7 @@ describe("telegram unified MessageSpec format", () => {
     );
     expect(artCalls[0].method).toBe("sendRichMessage");
     const artHtml = artCalls[0].body.rich_message.html;
-    expect(artHtml).toContain("<h3>Deep Dive</h3>");
+    expect(artHtml).toContain("</p>\n<h3>Deep Dive</h3>");
     expect(artHtml).toContain("<tg-slideshow><img src=\"https://img/cover.jpg\"/></tg-slideshow>");
     expect(artHtml).toContain("<details><summary>Read preview</summary>");
     expect(artHtml).not.toContain("Original");

@@ -264,7 +264,7 @@ export function renderRich(spec) {
       continue;
     }
     if (s.type === "heading") {
-      tokens.push({ html: `<h3>${escapeHtml(s.text)}</h3>`, mode: "normal" });
+      tokens.push({ html: `<h3>${escapeHtml(s.text)}</h3>`, mode: s.tight ? "tight" : "normal" });
     } else if (s.type === "text") {
       const tr = s.translation ? `<p><i>Translated from ${escapeHtml(s.translation)}:</i></p>` : "";
       const body = textToRichParagraphs(s.text, s.prefixHtml || "");

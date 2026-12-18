@@ -367,7 +367,7 @@ async function presentArticle(env, dest, replyParams, resolved, { label = "", ch
   const preview = (previewBlocks || article.preview_text || article.text || "").trim();
   const fullBody = (blockTexts || preview).trim();
 
-  const sections = [{ type: "heading", text: article.title || "Article" }];
+  const sections = [{ type: "heading", text: article.title || "Article", tight: true }];
   if (coverUrl) sections.push({ type: "media", items: [{ type: "photo", url: coverUrl }], preferSlideshow: true });
   if (telegraphUrl && preview) {
     sections.push({
