@@ -1,5 +1,5 @@
 import { CANDIDATE_URL_RE, MAX_TARGETS_PER_MESSAGE, TRAILING_PUNCT_RE } from "../config.js";
-import { globalRepo } from "../data/repos.js";
+import { chatRepo, globalRepo } from "../data/repos.js";
 import { renderCardBytes } from "../slave/client.js";
 import { logError } from "../util.js";
 import { buildReplyParameters } from "./telegram/client.js";
@@ -54,13 +54,18 @@ export async function processTargets(env, dest, targets, { replyTo = null, up = 
   const sentIds = [];
   const topFor = targets.find((t) => t.platform === "x");
   const topCount = typeof top === "number" ? top : top ? 5 : 0;
+  const destChatId = typeof dest === "object" && dest ? dest.chat_id : dest;
+  const hasX = Boolean(topFor);
   const hasIg = targets.some((t) => t.platform === "instagram");
-  const preferredIgHosts = hasIg ? await globalRepo.getIgMirrorOrder(env).catch(() => []) : [];
+  const [preferredIgHosts, translateToFa] = await Promise.all([
+    hasIg ? globalRepo.getIgMirrorOrder(env).catch(() => []) : [],
+    hasX ? chatRepo.getTranslateFa(env, destChatId).catch(() => false) : false,
+  ]);
 
   const resolveTarget = async (target) => {
     try {
       if (target.platform === "x") {
-        return { target, resolved: await resolveX(target, { up, top: target === topFor ? topCount : 0 }) };
+        return { target, resolved: await resolveX(target, { up, top: target === topFor ? topCount : 0, translateToFa }) };
       }
       if (target.platform === "instagram") {
         const resolved = await resolveInstagram(env, target, { preferredHosts: preferredIgHosts });
@@ -119,7 +124,9 @@ export async function processImgTargets(env, dest, targets, args = [], { replyTo
   const numArg = lowered.find((a) => /^\d+$/.test(a));
   const top = hasTop ? Math.min(Math.max(numArg ? Number(numArg) : 5, 1), 10) : 0;
 
-  const { cards, error } = await resolveXCards(xTarget, { theme, up, top });
+  const destChatId = typeof dest === "object" && dest ? dest.chat_id : dest;
+  const translateToFa = await chatRepo.getTranslateFa(env, destChatId).catch(() => false);
+  const { cards, error } = await resolveXCards(xTarget, { theme, up, top, translateToFa });
   if (error || !cards?.length) {
     return sendMessageSpec(env, dest, noticeSpec("X Image", error || "nothing fetched from FixupX for this link.", { replyTo }));
   }

@@ -39,7 +39,7 @@ function expandChainNodes(chains) {
     .filter(Boolean);
 }
 
-export async function resolveXLocal(target, { withParent = false, topReplies = 0 } = {}) {
+export async function resolveXLocal(target, { withParent = false, topReplies = 0, translateToFa = false } = {}) {
   if (target.kind === "article") {
     const stub = { id: target.id, author: { screen_name: target.username } };
     const article = await fetchFullArticle(stub, null, target);
@@ -55,7 +55,7 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
       Promise.all(rawThread.map(async (p) => (p?.article ? { ...p, article: await fetchFullArticle(p.article, p, null) } : p))),
       Promise.all(rawThread.map((p) => (p?.quote ? resolveQuoteChain(p).catch(() => [p]) : [p]))),
       topReplies > 0 ? fetchReplies(rawThread[0].id, { want: topReplies, author: rawThread[0]?.author?.screen_name }) : null,
-      attachTranslations(rawThread),
+      attachTranslations(rawThread, { translateToFa }),
       ...rawThread.map((n) => markSilentVideos(n)),
     ]);
     const replyList = Array.isArray(repliesInfo)
@@ -72,7 +72,7 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
     const silentTargets = [...fullChains.flat(), ...fullReplyChains.flat()].filter((n) => n && !seenInitial.has(n));
     if (allTrans.length || silentTargets.length) {
       await Promise.all([
-        allTrans.length ? attachTranslations(allTrans) : null,
+        allTrans.length ? attachTranslations(allTrans, { translateToFa }) : null,
         ...silentTargets.map((n) => markSilentVideos(n)),
       ]);
     }
@@ -90,7 +90,7 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
     resolveQuoteChain(post).catch(() => [post]),
     withParent && parentId ? fetchStatus(parentId).catch(() => null) : null,
     topReplies > 0 ? fetchReplies(post.id, { want: topReplies, author: post?.author?.screen_name }) : null,
-    attachTranslations([post]),
+    attachTranslations([post], { translateToFa }),
     markSilentVideos(post),
   ]);
 
@@ -149,6 +149,7 @@ export async function resolveX(target, opts = {}) {
     const cleanOpts = {
       withParent: Boolean(opts.withParent || opts.up),
       topReplies,
+      translateToFa: Boolean(opts.translateToFa),
       cfg: {
         DISPLAY_TIMEZONE: config.timezone,
         TRANSLATE_TO: config.translateTo || "off",
@@ -161,10 +162,11 @@ export async function resolveX(target, opts = {}) {
   return resolveXLocal(target, {
     withParent: Boolean(opts.withParent || opts.up),
     topReplies,
+    translateToFa: Boolean(opts.translateToFa),
   });
 }
 
-export async function resolveXCardsLocal(target, { theme = "dark", up = false, top = 0 } = {}) {
+export async function resolveXCardsLocal(target, { theme = "dark", up = false, top = 0, translateToFa = false } = {}) {
   if (target.kind === "article") return { error: "/img works with links to posts, not to articles." };
   const thread = await fetchThread(target.id);
   if (thread.length === 0) return { error: "nothing fetched from FixupX for this link." };
@@ -194,7 +196,7 @@ export async function resolveXCardsLocal(target, { theme = "dark", up = false, t
     }))
   );
   const all = hydrated.flatMap((c) => [...c.above, ...c.posts, ...c.replies]);
-  await attachTranslations(all.flatMap((p) => [p, p.quote]).filter(Boolean), { fallback: false });
+  await attachTranslations(all.flatMap((p) => [p, p.quote]).filter(Boolean), { fallback: false, translateToFa });
   const cards = hydrated.map((c) => buildCard(c.posts, { theme, above: c.above, replies: c.replies }));
   return {
     cards,

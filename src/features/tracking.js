@@ -58,13 +58,16 @@ export function activityTier(lastPostAtS, nowS = Math.floor(Date.now() / 1000)) 
   return 30;
 }
 
-export async function deliverTrackedPost(env, dest, { postId, handle, channel = null, mode = "msg", theme = "dark", labelPrefix = "", replyParams = null, replyMarkup = null, allowReply = true, cache = null, onSkip = null } = {}) {
+export async function deliverTrackedPost(env, dest, { postId, handle, channel = null, mode = "msg", theme = "dark", labelPrefix = "", replyParams = null, replyMarkup = null, allowReply = true, cache = null, onSkip = null, translateFa = null } = {}) {
   const target = parseXTarget(`https://x.com/${handle || "i"}/status/${postId}`);
+  const destChatId = typeof dest === "object" && dest ? dest.chat_id : dest;
+  const enFa = typeof translateFa === "boolean" ? translateFa : await chatRepo.getTranslateFa(env, destChatId).catch(() => false);
+  const trKey = enFa ? "fa" : "raw";
   if (mode === "img") {
-    const cardKey = `${postId}:${theme}`;
+    const cardKey = `${postId}:${theme}:${trKey}`;
     let resolvedCards = cache?.cards.get(cardKey);
     if (!resolvedCards) {
-      resolvedCards = await resolveXCards(target, { theme, up: true, top: 0 });
+      resolvedCards = await resolveXCards(target, { theme, up: true, top: 0, translateToFa: enFa });
       if (cache && resolvedCards) cache.cards.set(cardKey, resolvedCards);
     }
     if (!allowReply && resolvedCards?.isReply) {
@@ -97,10 +100,10 @@ export async function deliverTrackedPost(env, dest, { postId, handle, channel = 
     }
   }
 
-  const resolvedKey = String(postId);
+  const resolvedKey = `${postId}:${trKey}`;
   let resolved = cache?.resolved.get(resolvedKey);
   if (!resolved) {
-    resolved = await resolveX(target, { up: true });
+    resolved = await resolveX(target, { up: true, translateToFa: enFa });
     if (cache && resolved) cache.resolved.set(resolvedKey, resolved);
   }
   if (!resolved) return null;
@@ -393,6 +396,8 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
 
         const channelInfo = t.channel ? { stats: t.channel.stats, signature: await signatureFor(t) } : null;
         const destChatId = typeof dest === "object" ? dest.chat_id : dest;
+        const targetChatId = typeof t.dest === "object" && t.dest ? t.dest.chat_id : t.dest;
+        const translateFa = await chatRepo.getTranslateFa(env, targetChatId).catch(() => false);
         let id = null;
         let skipped = false;
         const sentIds = await recordSentMessages(destChatId, async () => {
@@ -406,6 +411,7 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
             allowReply: (t.entity.users[handle] || []).includes("rep"),
             cache: deliveryCache,
             onSkip: () => { skipped = true; },
+            translateFa,
           });
         });
         if (!t.listName && sentIds.length) {
@@ -490,13 +496,15 @@ export async function handleTrackCallback(env, cq) {
     const signature = list ? await resolveChannelSignature(env, list, chDest) : "";
 
     const cache = createDeliveryCache();
+    const translateFa = await chatRepo.getTranslateFa(env, chDest).catch(() => false);
+    const trKey = translateFa ? "fa" : "raw";
     let mode = "msg";
     let theme = "dark";
     if (list) {
       const target = parseXTarget(`https://x.com/${normHandle || "i"}/status/${postId}`);
-      const resolved = await resolveX(target, { up: true }).catch(() => null);
+      const resolved = await resolveX(target, { up: true, translateToFa: translateFa }).catch(() => null);
       if (resolved) {
-        cache.resolved.set(String(postId), resolved);
+        cache.resolved.set(`${postId}:${trKey}`, resolved);
         const kinds =
           resolved.kind === "thread"
             ? ["trd"]
@@ -517,6 +525,7 @@ export async function handleTrackCallback(env, cq) {
       theme,
       allowReply,
       cache,
+      translateFa,
     });
     if (!id) {
       await stateDelete(env, lockKey).catch(() => {});

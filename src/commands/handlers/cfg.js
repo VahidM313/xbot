@@ -1,3 +1,4 @@
+import { normalizeChannelRef } from "../../data/follow-service.js";
 import { chatRepo, priceRepo } from "../../data/repos.js";
 import { SOURCES, findPriceItem, parsePriceCategory } from "../../features/prices/catalog.js";
 import { escapeHtml } from "../../util.js";
@@ -14,10 +15,11 @@ export async function handleCfgCommand(ctx) {
   const sub = String(args[0] || "").toLowerCase();
 
   if (!sub) {
-    const [flags, words, lang, srcs, prices] = await Promise.all([
+    const [flags, words, lang, trEnFa, srcs, prices] = await Promise.all([
       chatRepo.getPlatformFlags(env, chatId),
       chatRepo.getWordsEnabled(env, chatId),
       chatRepo.getLang(env, chatId),
+      chatRepo.getTranslateFa(env, chatId),
       chatRepo.getPriceSources(env, chatId),
       priceRepo.loadPriceConfig(env),
     ]);
@@ -30,9 +32,10 @@ export async function handleCfgCommand(ctx) {
     return ctx.reply([
       "<b>تنظیمات چت</b>",
       `• X: <code>${flags.x ? "on" : "off"}</code> · IG: <code>${flags.ig ? "on" : "off"}</code> · Reddit: <code>${flags.reddit ? "on" : "off"}</code>`,
-      `• کلمات قیمت: <code>${words ? "on" : "off"}</code> · زبان: <code>${escapeHtml(lang || "fa")}</code> · منبع: <code>${escapeHtml(srcParts.join(", "))}</code>`,
+      `• کلمات قیمت: <code>${words ? "on" : "off"}</code> · زبان: <code>${escapeHtml(lang || "fa")}</code> · ترجمه به فارسی (Grok): <code>${trEnFa ? "on" : "off"}</code>`,
+      `• منبع قیمت: <code>${escapeHtml(srcParts.join(", "))}</code>`,
       `• ارسال ۶ ساعته قیمت (۰۰، ۰۶، ۱۲، ۱۸): <code>${r?.enabled ? "on" : "off"}</code>`,
-      "<i>مثال: /cfg src usdt alch · /cfg src crypto isig · /cfg routine on</i>",
+      "<i>مثال: /cfg tr on · /cfg tr @channel on · /cfg src usdt alch</i>",
     ]);
   }
 
@@ -49,6 +52,36 @@ export async function handleCfgCommand(ctx) {
     if (!["fa", "en"].includes(lang)) return ctx.reply("Usage: <code>/cfg lang fa|en</code>");
     await chatRepo.setLang(env, chatId, lang);
     return ctx.reply(`زبان روی <code>${lang}</code> تنظیم شد.`);
+  }
+
+  if (sub === "tr" || sub === "translate" || sub === "fa") {
+    const a1 = String(args[1] || "").trim();
+    const a2 = String(args[2] || "").trim().toLowerCase();
+    const looksLikeChannel = /^(@|-100\d{5,}|https?:\/\/t\.me\/)/i.test(a1);
+    const targetRef = looksLikeChannel ? normalizeChannelRef(a1) : null;
+    if (looksLikeChannel) {
+      if (!ctx.isOwner) return ctx.reply("Owner only.");
+      if (!targetRef) return ctx.reply("Usage: <code>/cfg tr @channel|-100... on|off</code>");
+      if (!a2) {
+        const cur = await chatRepo.getTranslateFa(env, targetRef);
+        return ctx.reply(`ترجمه به فارسی (Grok) برای <code>${escapeHtml(targetRef)}</code>: <code>${cur ? "on" : "off"}</code>`);
+      }
+      if (!["on", "off"].includes(a2)) {
+        return ctx.reply("Usage: <code>/cfg tr @channel|-100... on|off</code>");
+      }
+      await chatRepo.setTranslateFa(env, targetRef, a2 === "on", ctx.message?.from);
+      return ctx.reply(`ترجمه به فارسی (Grok) برای <code>${escapeHtml(targetRef)}</code>: <code>${a2}</code>`);
+    }
+    const val = a1.toLowerCase();
+    if (!val) {
+      const cur = await chatRepo.getTranslateFa(env, chatId);
+      return ctx.reply(`ترجمه به فارسی (Grok): <code>${cur ? "on" : "off"}</code>`);
+    }
+    if (!["on", "off"].includes(val)) {
+      return ctx.reply("Usage: <code>/cfg tr on|off</code> یا <code>/cfg tr @channel|-100... on|off</code>");
+    }
+    await chatRepo.setTranslateFa(env, chatId, val === "on", ctx.message?.from);
+    return ctx.reply(`ترجمه به فارسی (Grok): <code>${val}</code>`);
   }
 
   if (sub === "src" || sub === "source") {
@@ -94,5 +127,5 @@ export async function handleCfgCommand(ctx) {
     return ctx.reply(`ارسال ۶ ساعته قیمت: <code>${next.enabled ? "on" : "off"}</code>`);
   }
 
-  return ctx.reply("Usage: <code>/cfg [x|ig|reddit|words|lang|src|routine] ...</code>");
+  return ctx.reply("Usage: <code>/cfg [x|ig|reddit|words|lang|tr|src|routine] ...</code>");
 }

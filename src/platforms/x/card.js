@@ -1,4 +1,5 @@
 import { config } from "../../config.js";
+import { primaryLang } from "../common/translate.js";
 import { badgeOf } from "./target.js";
 import { getTranslation, ownText } from "./translate.js";
 
@@ -143,9 +144,11 @@ export function buildCard(posts, { theme = "dark", above = [], replies = [] } = 
   const over = above.filter(Boolean);
   const under = replies.filter(Boolean);
   const large = list.length === 1;
+  const first = list[0] || under[0];
+  const firstTr = first ? getTranslation(first, { xOnly: true }) : null;
   return {
     theme: THEMES.has(theme) ? theme : "dark",
-    lang: (list[0] || under[0])?.lang || null,
+    lang: firstTr && first.translation?.target_lang ? primaryLang(first.translation.target_lang) : first?.lang || null,
     above: over.map((p) => cardPost(p)),
     posts: list.map((p) => {
       const card = cardPost(p, { large });

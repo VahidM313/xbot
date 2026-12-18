@@ -123,6 +123,8 @@ export const COMMAND_HELP = {
     "• <code>/cfg x|ig|reddit on|off</code> · Enable or disable automatic link handling per platform (aliases: <code>twitter</code>, <code>instagram</code>, <code>rd</code>).",
     "• <code>/cfg words|kw on|off</code> · Enable or disable inline Persian/English price keyword triggers in chat.",
     "• <code>/cfg lang fa|en</code> · Set chat output language (<code>fa</code> or <code>en</code>).",
+    "• <code>/cfg tr|translate|fa on|off</code> · Toggle Grok translation to Persian for all non-Persian X posts in this chat (default <code>off</code>; skips Persian, no Google fallback).",
+    "• <code>/cfg tr @channel|-100... on|off</code> · Owner-only: set Grok translation to Persian for a tracked channel.",
     "• <code>/cfg src &lt;source|off&gt;</code> · Set default price source (<code>tgju</code>, <code>isig</code>, <code>alch</code>, <code>yh</code>, or <code>off</code>/<code>reset</code>).",
     "• <code>/cfg src &lt;cat|item&gt; &lt;source|off&gt;</code> · Override source for one category or item (e.g. <code>/cfg src usdt alch</code>, <code>/cfg src crypto isig</code>).",
     "• <code>/cfg routine on|off</code> · Toggle 6-hourly price table delivery (00:00, 06:00, 12:00, 18:00 Tehran; uses current forum topic if enabled inside one).",

@@ -218,6 +218,27 @@ export const chatRepo = {
     return kvPutJson(env, `${CHAT_CFG_PREFIX}${id}`, { ...current, lang });
   },
 
+  async getTranslateFa(env, chatId) {
+    if (!env?.GROUP_SETTINGS || !chatId) return false;
+    const raw = String(chatId).trim();
+    const id = raw.startsWith("@") ? raw.toLowerCase() : raw;
+    const cfg = await kvGetJson(env, `${CHAT_CFG_PREFIX}${id}`);
+    return cfg?.trFa === true;
+  },
+
+  async setTranslateFa(env, chatId, enabled, actor = null) {
+    if (!env?.GROUP_SETTINGS || !chatId) return false;
+    const raw = String(chatId).trim();
+    const id = raw.startsWith("@") ? raw.toLowerCase() : raw;
+    const current = (await kvGetJson(env, `${CHAT_CFG_PREFIX}${id}`)) || {};
+    return kvPutJson(env, `${CHAT_CFG_PREFIX}${id}`, {
+      ...current,
+      trFa: Boolean(enabled),
+      updatedAt: new Date().toISOString(),
+      updatedBy: actor?.id || null,
+    });
+  },
+
   async getPriceSources(env, chatId) {
     const empty = { default: null, cats: {}, items: {} };
     if (!env?.GROUP_SETTINGS || !chatId) return empty;

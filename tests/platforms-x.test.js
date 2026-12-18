@@ -3,9 +3,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { applyConfig } from "../src/config.js";
 import { badgeOf, normalizeXHandle, parseXTarget } from "../src/platforms/x/target.js";
+import { buildCard } from "../src/platforms/x/card.js";
 import { clearStatusCache, selfReplyChain } from "../src/platforms/x/fetch.js";
 import { clearUserIdCache, fetchOwnPosts } from "../src/platforms/x/feed.js";
 import { resolveX, resolveXCards } from "../src/platforms/x/service.js";
+import { attachTranslations, getTranslation } from "../src/platforms/x/translate.js";
 
 const originalFetch = globalThis.fetch;
 beforeEach(() => {
@@ -151,5 +153,95 @@ describe("platforms/x", () => {
       expect(src).not.toMatch(/from\s+["'][^"']*(?:telegram|\/data\/)/);
       expect(src).not.toContain("telegra.ph");
     }
+  });
+
+  test("translateToFa translates any non-Persian tweet to Persian via Grok only (skips Persian, no Google fallback)", async () => {
+    applyConfig({ TRANSLATE_TO: "en", TRANSLATE_SKIP_LANGS: "fa" });
+    const called = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      called.push(u);
+      if (u.includes("googleapis.com")) {
+        throw new Error("should not call Google Translate for translateToFa");
+      }
+      if (u.includes("/2/status/10?lang=fa")) {
+        return new Response(
+          JSON.stringify({
+            status: {
+              id: "10",
+              lang: "en",
+              text: "hello",
+              translation: { text: "سلام", source_lang: "en", target_lang: "fa", provider: "grok" },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/2/status/20?lang=fa")) {
+        return new Response(
+          JSON.stringify({
+            status: {
+              id: "20",
+              lang: "ja",
+              text: "こんにちは",
+              translation: { text: "درود", source_lang: "ja", target_lang: "fa", provider: "grok" },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/2/status/30?lang=fa")) {
+        return new Response(JSON.stringify({ status: { id: "30", lang: "fr", text: "bonjour" } }), { status: 200 });
+      }
+      if (u.includes("/2/status/40?lang=fa")) {
+        return new Response(
+          JSON.stringify({
+            status: {
+              id: "40",
+              lang: "de",
+              text: "hallo",
+              translation: { text: "سلام گوگل", source_lang: "de", target_lang: "fa", provider: "google" },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const enPost = { id: "10", lang: "en", text: "hello" };
+    const jaPost = { id: "20", lang: "ja", text: "こんにちは" };
+    const frPost = { id: "30", lang: "fr", text: "bonjour" };
+    const dePost = { id: "40", lang: "de", text: "hallo" };
+    const faPost = { id: "50", lang: "fa", text: "سلام دنیا" };
+    const undPost = { id: "60", lang: "und", text: "123" };
+
+    // Default (translateToFa: false) does not touch English
+    await attachTranslations([enPost], { translateToFa: false });
+    expect(getTranslation(enPost)).toBeNull();
+    expect(called).toEqual([]);
+
+    // translateToFa: true translates en, ja, fr, de via ?lang=fa; skips fa and und
+    await attachTranslations([enPost, jaPost, frPost, dePost, faPost, undPost], { translateToFa: true });
+    expect(called).toContain("https://api.fxtwitter.com/2/status/10?lang=fa");
+    expect(called).toContain("https://api.fxtwitter.com/2/status/20?lang=fa");
+    expect(called).toContain("https://api.fxtwitter.com/2/status/30?lang=fa");
+    expect(called).toContain("https://api.fxtwitter.com/2/status/40?lang=fa");
+    expect(called.some((u) => u.includes("/50") || u.includes("/60"))).toBe(false);
+
+    expect(getTranslation(enPost)).toEqual({ text: "سلام", sourceName: "English" });
+    expect(getTranslation(jaPost)).toEqual({ text: "درود", sourceName: "Japanese" });
+    expect(getTranslation(frPost)).toBeNull(); // no Google fallback
+    expect(getTranslation(dePost)).toBeNull(); // ignores provider: "google"
+    expect(getTranslation(faPost)).toBeNull();
+
+    // Card lang switches to "fa" when translated to Persian
+    const card = buildCard([enPost]);
+    expect(card.lang).toBe("fa");
+    expect(card.posts[0].translatedFrom).toBe("English");
+
+    // Still works even when global TRANSLATE_TO is "off"
+    applyConfig({ TRANSLATE_TO: "off" });
+    expect(getTranslation(enPost)).toEqual({ text: "سلام", sourceName: "English" });
   });
 });

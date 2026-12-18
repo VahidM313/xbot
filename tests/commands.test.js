@@ -286,4 +286,36 @@ describe("consolidated commands, prices, /exc, and dashboard", () => {
     await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 999 }, text: "/del 5", message_id: 11 });
     expect(out()).toContain("No recent bot messages");
   });
+
+  test("/cfg tr toggles per-group and per-channel Grok translation to Persian (default off)", async () => {
+    const env = makeEnv();
+    const { tgCalls } = fakeWorld();
+    const out = () => tgCalls.at(-1).body.rich_message?.html || tgCalls.at(-1).body.text || "";
+
+    // Default is off
+    await dispatchCommand(env, { chat: { id: -1001, type: "supergroup" }, from: { id: 999 }, text: "/cfg", message_id: 1 });
+    expect(out()).toContain("ترجمه به فارسی (Grok): <code>off</code>");
+
+    // Toggle on/off for current group
+    await dispatchCommand(env, { chat: { id: -1001, type: "supergroup" }, from: { id: 999 }, text: "/cfg tr on", message_id: 2 });
+    expect(out()).toContain("on");
+    await dispatchCommand(env, { chat: { id: -1001, type: "supergroup" }, from: { id: 999 }, text: "/cfg tr", message_id: 3 });
+    expect(out()).toContain("<code>on</code>");
+
+    // Invalid value is NOT mistaken for a @channel handle
+    await dispatchCommand(env, { chat: { id: -1001, type: "supergroup" }, from: { id: 999 }, text: "/cfg tr bogus", message_id: 4 });
+    expect(out()).toContain("Usage:");
+
+    // Channel config is owner-only (even in private chat where /cfg is allowed) and case-insensitive on @handle
+    await dispatchCommand(env, { chat: { id: 10, type: "private" }, from: { id: 50 }, text: "/cfg tr @MyNews on", message_id: 5 });
+    expect(out()).toMatch(/owner/i);
+
+    await dispatchCommand(env, { chat: { id: -1001, type: "supergroup" }, from: { id: 999 }, text: "/cfg tr @MyNews on", message_id: 6 });
+    expect(out()).toContain("@MyNews");
+    expect(out()).toContain("<code>on</code>");
+
+    await dispatchCommand(env, { chat: { id: -1001, type: "supergroup" }, from: { id: 999 }, text: "/cfg tr @mynews", message_id: 7 });
+    expect(out()).toContain("<code>on</code>");
+    expect(out()).not.toContain("off");
+  });
 });
