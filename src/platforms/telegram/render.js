@@ -62,7 +62,10 @@ export function renderRichMediaHtml(mediaItems, { preferSlideshow = false, capti
     if (item.type === "animation") return `<video src="tg://video?id=${richAnimationId(item.linkUrl || item.url)}"></video>`;
     return `<img src="${escapeHtml(item.url)}"/>`;
   };
-  if (capped.length === 1) return renderOne(capped[0]);
+  if (capped.length === 1) {
+    const one = renderOne(capped[0]);
+    return one ? `<tg-slideshow>${one}</tg-slideshow>` : "";
+  }
 
   const tag = preferSlideshow || capped.length > 4 ? "tg-slideshow" : "tg-collage";
   const blocks = [];
@@ -75,7 +78,7 @@ export function renderRichMediaHtml(mediaItems, { preferSlideshow = false, capti
   return blocks.join("\n");
 }
 
-function textToRichParagraphs(text, firstLinePrefix = "") {
+export function textToRichParagraphs(text, firstLinePrefix = "") {
   const raw = String(text ?? "").replace(/\r\n?/g, "\n").trim();
   const out = [];
   let pendingGap = false;
@@ -94,24 +97,6 @@ function textToRichParagraphs(text, firstLinePrefix = "") {
   }
   if (out.length === 0 && firstLinePrefix) out.push(`<p>${firstLinePrefix}</p>`);
   return out.join("\n");
-}
-
-function textToInlineLines(text) {
-  const out = [];
-  let pendingGap = false;
-  for (const line of String(text ?? "").replace(/\r\n?/g, "\n").trim().split("\n")) {
-    const t = line.trim();
-    if (!t) {
-      pendingGap = out.length > 0;
-      continue;
-    }
-    if (pendingGap) {
-      out.push("");
-      pendingGap = false;
-    }
-    out.push(escapeHtml(t));
-  }
-  return out.join("<br>");
 }
 
 const RTL_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
@@ -144,6 +129,47 @@ function renderClassicTable(headers, rows) {
     out.push(parts.length ? `${name}: ${parts.join(" · ")}` : name);
   }
   return out.join("\n");
+}
+
+function renderQuoteRich(s) {
+  const isExp = Boolean(s.collapsed || s.expandable || String(s.text || "").length > 420);
+  const parts = [];
+  if (s.headerHtml) parts.push(`<p>${s.headerHtml}</p>`);
+  if (s.translation) parts.push(`<p><i>Translated from ${escapeHtml(s.translation)}:</i></p>`);
+  const body = textToRichParagraphs(s.text);
+  if (body) parts.push(body);
+  if (s.media?.length) {
+    const mediaHtml = renderRichMediaHtml(s.media);
+    if (mediaHtml) parts.push(mediaHtml);
+  }
+  if (s.article) {
+    const artBody = textToRichParagraphs(s.article.preview_text || s.article.text || "");
+    parts.push(`<details open><summary>Article: ${escapeHtml(s.article.title || "Article")}</summary>\n${artBody}\n</details>`);
+  }
+  for (const child of s.children || []) {
+    if (child) parts.push(renderQuoteRich(child));
+  }
+  if (s.citeHtml) parts.push(`<cite>${s.citeHtml}</cite>`);
+  return `<blockquote${isExp ? " expandable" : ""}>\n${parts.join("\n")}\n</blockquote>`;
+}
+
+function flattenQuoteClassic(s, depth = 0) {
+  const tr = s.translation ? `<i>Translated from ${escapeHtml(s.translation)}:</i>` : "";
+  const body = escapeHtml(String(s.text || "").trim());
+  const head = s.headerHtml ? `${depth > 0 ? "── " : ""}${s.headerHtml}` : "";
+  const own = [head, [tr, body].filter(Boolean).join("\n")].filter(Boolean).join("\n\n");
+  const kids = (s.children || []).filter(Boolean).map((c) => flattenQuoteClassic(c, depth + 1));
+  return [own, ...kids].filter(Boolean).join("\n\n");
+}
+
+function collectQuoteMedia(s) {
+  if (!s) return [];
+  return [...(s.media || []), ...(s.children || []).flatMap(collectQuoteMedia)];
+}
+
+function quoteHasRichContent(s) {
+  if (!s) return false;
+  return Boolean(s.collapsed || s.media?.length || s.article || s.children?.length || s.citeHtml);
 }
 
 function renderHeaderHtml(header) {
@@ -243,11 +269,7 @@ export function renderRich(spec) {
       const html = renderRichMediaHtml(s.items, { preferSlideshow: s.preferSlideshow });
       if (html) tokens.push({ html, mode: "normal" });
     } else if (s.type === "quote") {
-      const isExp = s.collapsed || s.expandable || String(s.text || "").length > 450;
-      const tr = s.translation ? `<i>Translated from ${escapeHtml(s.translation)}:</i>` : "";
-      const body = textToInlineLines(s.text);
-      const inner = [s.headerHtml, [tr, body].filter(Boolean).join("<br>")].filter(Boolean).join("<br><br>");
-      tokens.push({ html: `<blockquote${isExp ? " expandable" : ""}>${inner}</blockquote>`, mode: "normal" });
+      tokens.push({ html: renderQuoteRich(s), mode: "normal" });
     } else if (s.type === "table") {
       tokens.push({ html: renderRichTable(s.headers, s.rows, Boolean(s.rtl)), mode: "normal" });
     } else if (s.type === "list") {
@@ -308,11 +330,8 @@ export function renderClassic(spec) {
       const txt = [tr, body].filter(Boolean).join("\n");
       if (txt) blocks.push(txt);
     } else if (s.type === "quote") {
-      const isExp = s.collapsed || s.expandable || String(s.text || "").length > 450;
-      const tr = s.translation ? `<i>Translated from ${escapeHtml(s.translation)}:</i>` : "";
-      const body = escapeHtml(String(s.text || "").trim());
-      const inner = [s.headerHtml, [tr, body].filter(Boolean).join("\n")].filter(Boolean).join("\n\n");
-      blocks.push(`<blockquote${isExp ? " expandable" : ""}>${inner}</blockquote>`);
+      const isExp = Boolean(s.collapsed || s.expandable || String(s.text || "").length > 420);
+      blocks.push(`<blockquote${isExp ? " expandable" : ""}>${flattenQuoteClassic(s)}</blockquote>`);
     } else if (s.type === "table") {
       blocks.push(renderClassicTable(s.headers, s.rows));
     } else if (s.type === "list") {
@@ -330,7 +349,7 @@ export function renderClassic(spec) {
 }
 
 function collectSpecMedia(spec) {
-  return (spec?.sections || []).filter((s) => s.type === "media").flatMap((s) => s.items || []);
+  return (spec?.sections || []).flatMap((s) => (s.type === "media" ? s.items || [] : s.type === "quote" ? collectQuoteMedia(s) : []));
 }
 
 export function mustUseClassic(spec) {
@@ -338,7 +357,7 @@ export function mustUseClassic(spec) {
   if (opts.preferClassic || opts.disableRich || opts.previewUrl) return true;
   const sections = spec?.sections || [];
   const hasRichOnly = sections.some(
-    (s) => s.type === "threadBreak" || s.type === "table" || s.type === "details" || s.type === "divider" || (s.type === "quote" && s.collapsed)
+    (s) => s.type === "threadBreak" || s.type === "table" || s.type === "details" || s.type === "divider" || (s.type === "quote" && quoteHasRichContent(s))
   );
   if (hasRichOnly) return false;
   const media = collectSpecMedia(spec);
@@ -684,7 +703,7 @@ export async function sendMediaReply(botToken, chatId, replyParams, mediaItems, 
   return { messageId: firstMsgId, error: firstMsgId ? null : lastError };
 }
 
-export async function sendRichReply(botToken, chatId, replyParams, html) {
+export async function sendRichReply(botToken, chatId, replyParams, html, replyMarkup = null) {
   if (!botToken || !chatId || !html) return { messageId: null, error: "Missing required sendRichMessage parameters" };
   if (richMessagesUnsupported) return { messageId: null, error: "sendRichMessage is not supported by this Bot API server" };
   if (countRichBlocks(html) > RICH_MESSAGE_BLOCK_LIMIT) return { messageId: null, error: "Rich message has too many blocks" };
@@ -694,6 +713,7 @@ export async function sendRichReply(botToken, chatId, replyParams, html) {
     chat_id: chatId,
     rich_message: { html, ...(media.length > 0 ? { media } : {}) },
     ...(replyParams ? { reply_parameters: replyParams } : {}),
+    ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
   });
   if (res.ok && res.result?.message_id) return { messageId: res.result.message_id, error: null };
   if (res.status === 404) richMessagesUnsupported = true;
@@ -708,7 +728,7 @@ export async function sendMessageSpec(env, dest, spec, { classicFallback = null 
   if (!useClassic && !richMessagesUnsupported) {
     const richHtml = renderRich(spec);
     if (richHtml && richHtml.length <= RICH_MESSAGE_CHAR_LIMIT) {
-      const rich = await sendRichReply(env.BOT_TOKEN, dest, replyParams, richHtml);
+      const rich = await sendRichReply(env.BOT_TOKEN, dest, replyParams, richHtml, opts.replyMarkup || null);
       if (rich.messageId) return rich.messageId;
       logError("rich message refused, sending classic format", rich.error);
     }

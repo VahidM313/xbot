@@ -41,7 +41,7 @@ function makeEnv() {
 }
 
 describe("user round-3 adjustments", () => {
-  test("nested quotes include [i/N] counter and badge sits in front of name (after name)", async () => {
+  test("nested quotes nest inside <blockquote> with L1/L2 citations and badge sits after name", async () => {
     const sent = [];
     globalThis.fetch = async (_u, init) => {
       sent.push(JSON.parse(init.body));
@@ -58,7 +58,7 @@ describe("user round-3 adjustments", () => {
         post: { id: "1", text: "Root" },
         chain: [
           { id: "1", text: "Root", author: { name: "Ali", screen_name: "ali", verification: { verified: true, type: "blue" } } },
-          { id: "2", text: "Mid", author: { name: "Bob", screen_name: "bob" } },
+          { id: "2", text: "Mid", author: { name: "Bob", screen_name: "bob" }, media: { videos: [{ url: "https://v/1.mp4", type: "video" }] } },
           { id: "3", text: "Leaf", author: { name: "Cat", screen_name: "cat" } },
         ],
       }
@@ -66,8 +66,11 @@ describe("user round-3 adjustments", () => {
 
     const html = sent[0].rich_message.html;
     expect(html).toContain("<b>Ali</b> 🔹");
-    expect(html).toContain("Quote [1/2]");
-    expect(html).toContain("Quote [2/2]");
+    expect(html).toContain("<tg-slideshow><video src=\"https://v/1.mp4\"></video></tg-slideshow>");
+    expect(html).toContain("<blockquote expandable>");
+    expect(html).toContain("<cite>Quote L1</cite>");
+    expect(html).toContain("<cite>Quote L2</cite>");
+    expect(html).not.toContain("Original");
   });
 
   test("alert notifications render as table without source or time columns", async () => {

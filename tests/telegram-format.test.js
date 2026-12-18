@@ -117,7 +117,7 @@ describe("telegram unified MessageSpec format", () => {
     expect(igCalls[1].method).toBe("sendMessage");
   });
 
-  test("Rich thread uses adjacent lines with no gaps between tweets and tight <hr/> around media quotes", async () => {
+  test("Rich thread merges tweets into unified stream with media quotes inside <blockquote>", async () => {
     const calls = captureTelegram();
     await presentX(
       { BOT_TOKEN: "1:t" },
@@ -147,12 +147,12 @@ describe("telegram unified MessageSpec format", () => {
     const html = calls[0].body.rich_message.html;
     expect(html).toContain("<b>Gov</b> 🏛️");
     expect(html).toContain("<p>Tweet one</p>\n<p> </p>\n<p>Tweet two</p>");
-    expect(html).not.toContain("<p> </p>\n<hr/>");
-    expect(html).not.toContain("<hr/>\n<p> </p>");
-    expect(html).toContain("<hr/>");
+    expect(html).toContain("<blockquote>\n<p>𝕏 <b>Q</b> · <a href=\"https://x.com/q\">@q</a></p>\n<p>Quoted pic</p>\n<tg-slideshow><img src=\"https://img/q.jpg\"/></tg-slideshow>\n<cite>Quote</cite>\n</blockquote>");
+    expect(html).not.toContain("<hr/>");
+    expect(html).not.toContain("Original");
   });
 
-  test("Articles and content-heavy threads (>1200 chars) publish to Telegraph, while 10 short tweets stay inline", async () => {
+  test("Articles send Rich preview with Instant View button, medium-long threads fold into Show more, and oversized threads use Telegraph", async () => {
     const artCalls = captureTelegram();
     await presentX(
       { BOT_TOKEN: "1:t", TELEGRAPH_TOKEN: "t-tok" },
@@ -161,16 +161,26 @@ describe("telegram unified MessageSpec format", () => {
       {
         platform: "x",
         kind: "article",
-        article: { id: "a1", title: "Deep Dive", preview_text: "Summary", text: "Full article body" },
+        article: {
+          id: "a1",
+          title: "Deep Dive",
+          preview_text: "Summary",
+          text: "Full article body",
+          cover: { url: "https://img/cover.jpg" },
+        },
         target: { xUrl: "https://x.com/a/article/a1" },
       }
     );
-    expect(artCalls[0].method).toBe("sendMessage");
-    expect(artCalls[0].body.text).toContain("https://telegra.ph/Test-Page-01");
-    expect(artCalls[0].body.link_preview_options?.url).toBe("https://telegra.ph/Test-Page-01");
+    expect(artCalls[0].method).toBe("sendRichMessage");
+    const artHtml = artCalls[0].body.rich_message.html;
+    expect(artHtml).toContain("<h3>Deep Dive</h3>");
+    expect(artHtml).toContain("<tg-slideshow><img src=\"https://img/cover.jpg\"/></tg-slideshow>");
+    expect(artHtml).toContain("<details><summary>Read preview</summary>");
+    expect(artHtml).not.toContain("Original");
+    expect(artCalls[0].body.reply_markup?.inline_keyboard?.[0]?.[0]?.url).toBe("https://telegra.ph/Test-Page-01");
 
-    // 4-tweet long thread (~1500 chars like Meta AI thread) -> Telegraph
-    const longCalls = captureTelegram();
+    // 4-tweet medium-long thread (~1500 chars, fits in 1 Rich message) -> single Rich message with Show more
+    const medCalls = captureTelegram();
     const fourLongPosts = Array.from({ length: 4 }, (_, i) => ({
       id: String(i + 1),
       text: `Paragraph ${i + 1}: ` + "x".repeat(380),
@@ -188,15 +198,19 @@ describe("telegram unified MessageSpec format", () => {
         target: { xUrl: "https://x.com/AIatMeta/status/1" },
       }
     );
-    expect(longCalls[0].method).toBe("sendMessage");
-    expect(longCalls[0].body.text).toContain("https://telegra.ph/Test-Page-01");
+    expect(medCalls[0].method).toBe("sendRichMessage");
+    const medHtml = medCalls[0].body.rich_message.html;
+    expect(medHtml).toContain("𝕏 Thread:");
+    expect(medHtml).not.toContain("Thread (4 posts)");
+    expect(medHtml).toContain("<details><summary>Show more</summary>");
+    expect(medHtml).not.toContain("Original");
 
-    // 10 short tweets (<1200 chars, <=25 lines) -> stays inline Rich message
-    const shortTenCalls = captureTelegram();
-    const tenShortPosts = Array.from({ length: 10 }, (_, i) => ({
+    // Oversized thread (>30,000 chars, cannot fit in 1 Rich message) -> Telegraph
+    const hugeCalls = captureTelegram();
+    const hugePosts = Array.from({ length: 12 }, (_, i) => ({
       id: String(i + 1),
-      text: `Short tip #${i + 1}`,
-      author: { name: "A", screen_name: "a" },
+      text: `Section ${i + 1}: ` + "y".repeat(2800),
+      author: { name: "AI at Meta", screen_name: "AIatMeta" },
     }));
     await presentX(
       { BOT_TOKEN: "1:t", TELEGRAPH_TOKEN: "t-tok" },
@@ -205,12 +219,14 @@ describe("telegram unified MessageSpec format", () => {
       {
         platform: "x",
         kind: "thread",
-        thread: tenShortPosts,
-        chains: tenShortPosts.map((p) => [p]),
-        target: { xUrl: "https://x.com/a/status/1" },
+        thread: hugePosts,
+        chains: hugePosts.map((p) => [p]),
+        target: { xUrl: "https://x.com/AIatMeta/status/1" },
       }
     );
-    expect(shortTenCalls[0].method).toBe("sendRichMessage");
+    expect(hugeCalls[0].method).toBe("sendMessage");
+    expect(hugeCalls[0].body.text).toContain("https://telegra.ph/Test-Page-01");
+    expect(hugeCalls[0].body.text).not.toContain("Original");
   });
 
   test("multiple GIFs send as Rich format with collage and animation media", async () => {
@@ -273,7 +289,7 @@ describe("telegram unified MessageSpec format", () => {
       );
       expect(calls[0].method).toBe("sendRichMessage");
       const html = calls[0].body.rich_message.html;
-      expect(html.startsWith(c.tag)).toBe(true);
+      expect(html.startsWith(`<tg-slideshow>${c.tag}`)).toBe(true);
       expect(html.indexOf(c.tag)).toBeLessThan(html.indexOf("Author"));
       expect(html.indexOf("Author")).toBeLessThan(html.indexOf("Long caption"));
     }
