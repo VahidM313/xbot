@@ -167,7 +167,7 @@ async function probeX(env, { handle = null, statusId = null, includeSlave = true
   );
 
   const slaveFeedProbe =
-    includeSlave && offloadAvailable()
+    includeSlave && offloadAvailable("feeds")
       ? timedProbe(async () => {
           const out = await offload(
             "feeds",
@@ -272,7 +272,7 @@ async function probeInstagram(env, { target = null, includeSlave = true } = {}) 
   );
 
   const items = [...mirrorChecks];
-  if (target && includeSlave && offloadAvailable()) {
+  if (target && includeSlave && offloadAvailable("instagram")) {
     const slaveRes = await timedProbe(async () => {
       const out = await offload("instagram", { target, igProxies: env?.IG_PROXIES || "" }, 8000);
       if (!out.ok) return { state: "fail", detail: "offload failed" };
@@ -374,7 +374,7 @@ async function probeReddit(env, { target = null, includeSlave = true } = {}) {
   );
 
   const slaveProbe =
-    includeSlave && offloadAvailable()
+    includeSlave && offloadAvailable("reddit")
       ? timedProbe(async () => {
           const out = await offload("reddit", { target: rdTarget }, 8000);
           if (!out.ok) return { state: "fail", detail: "offload failed" };

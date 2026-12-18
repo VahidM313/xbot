@@ -176,7 +176,7 @@ function formatCfLines(cf) {
 
 async function dbRowCount(env) {
   if (!env?.DB?.prepare) return null;
-  const tables = ["state", "track_seen", "track_liked", "price_history"];
+  const tables = ["state", "track_seen", "track_liked", "price_history", "price_alerts", "price_routines", "update_dedupe"];
   let total = 0;
   let sawAny = false;
   for (const t of tables) {

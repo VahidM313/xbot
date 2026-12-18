@@ -76,13 +76,20 @@ function hasDb(env) {
 async function db(env) {
   if (!tableReady.has(env.DB)) {
     const d = env.DB;
-    await d.prepare("CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER)").run();
-    await d.prepare("CREATE INDEX IF NOT EXISTS idx_state_exp ON state (exp) WHERE exp IS NOT NULL").run();
-    await d.prepare("CREATE TABLE IF NOT EXISTS track_seen (k TEXT PRIMARY KEY, v TEXT NOT NULL)").run();
-    await d.prepare("CREATE TABLE IF NOT EXISTS track_liked (k TEXT PRIMARY KEY, ts INTEGER NOT NULL)").run();
-    await d.prepare("CREATE INDEX IF NOT EXISTS idx_track_liked_ts ON track_liked (ts)").run();
-    await d.prepare("CREATE TABLE IF NOT EXISTS price_history (item_id TEXT NOT NULL, jday TEXT NOT NULL, price REAL NOT NULL, PRIMARY KEY (item_id, jday))").run();
-    await d.prepare("CREATE INDEX IF NOT EXISTS idx_price_history_jday ON price_history (jday)").run();
+    await runBatch(d, [
+      d.prepare("CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER)"),
+      d.prepare("CREATE INDEX IF NOT EXISTS idx_state_exp ON state (exp) WHERE exp IS NOT NULL"),
+      d.prepare("CREATE TABLE IF NOT EXISTS track_seen (k TEXT PRIMARY KEY, v TEXT NOT NULL)"),
+      d.prepare("CREATE TABLE IF NOT EXISTS track_liked (k TEXT PRIMARY KEY, ts INTEGER NOT NULL)"),
+      d.prepare("CREATE INDEX IF NOT EXISTS idx_track_liked_ts ON track_liked (ts)"),
+      d.prepare("CREATE TABLE IF NOT EXISTS price_history (item_id TEXT NOT NULL, jday TEXT NOT NULL, price REAL NOT NULL, PRIMARY KEY (item_id, jday))"),
+      d.prepare("CREATE INDEX IF NOT EXISTS idx_price_history_jday ON price_history (jday)"),
+      d.prepare("CREATE TABLE IF NOT EXISTS price_alerts (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, item_id TEXT NOT NULL, data TEXT NOT NULL)"),
+      d.prepare("CREATE INDEX IF NOT EXISTS idx_price_alerts_chat ON price_alerts (chat_id)"),
+      d.prepare("CREATE TABLE IF NOT EXISTS price_routines (chat_id TEXT PRIMARY KEY, data TEXT NOT NULL)"),
+      d.prepare("CREATE TABLE IF NOT EXISTS update_dedupe (id INTEGER PRIMARY KEY, exp INTEGER NOT NULL, tok TEXT NOT NULL)"),
+      d.prepare("CREATE INDEX IF NOT EXISTS idx_update_dedupe_exp ON update_dedupe (exp)"),
+    ]);
     tableReady.add(d);
   }
   return env.DB;
@@ -282,6 +289,51 @@ export function statePutJson(env, key, value, opts) {
   return statePut(env, key, JSON.stringify(value), opts);
 }
 
+export function hasD1(env) {
+  return hasDb(env);
+}
+
+export async function getDb(env) {
+  return hasDb(env) ? db(env) : null;
+}
+
+export async function runD1Batch(env, stmts) {
+  if (!stmts.length || !hasDb(env)) return;
+  const d = await db(env);
+  await runBatch(d, stmts);
+}
+
+function didMutate(res) {
+  if (typeof res?.meta?.changes === "number") return res.meta.changes > 0;
+  if (typeof res?.changes === "number") return res.changes > 0;
+  return null;
+}
+
+const claimedFallbackKeys = new Map();
+
+export async function claimStateKey(env, key, { ttl = 3600 } = {}) {
+  const now = nowS();
+  if (!hasDb(env)) {
+    const exp = claimedFallbackKeys.get(key) || 0;
+    if (exp > now) return false;
+    claimedFallbackKeys.set(key, now + ttl);
+    if (claimedFallbackKeys.size > 1000) claimedFallbackKeys.delete(claimedFallbackKeys.keys().next().value);
+    return true;
+  }
+  const token = `${now}:${Math.random().toString(36).slice(2, 10)}`;
+  const d = await db(env);
+  const res = await d
+    .prepare(
+      "INSERT INTO state (k, v, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp WHERE state.exp IS NOT NULL AND state.exp < ?"
+    )
+    .bind(key, token, now + ttl, now)
+    .run();
+  const changed = didMutate(res);
+  if (changed !== null) return changed;
+  const row = await d.prepare("SELECT v FROM state WHERE k = ?").bind(key).first();
+  return row?.v === token;
+}
+
 export async function pruneState(env) {
   if (!hasDb(env)) return;
   const now = nowS();
@@ -289,6 +341,7 @@ export async function pruneState(env) {
   await runBatch(d, [
     d.prepare("DELETE FROM state WHERE exp IS NOT NULL AND exp < ?").bind(now),
     d.prepare("DELETE FROM track_liked WHERE ts < ?").bind(now - 2 * 86400),
+    d.prepare("DELETE FROM update_dedupe WHERE exp < ?").bind(now),
   ]);
 }
 
@@ -305,6 +358,26 @@ export async function isDuplicateUpdate(env, updateId) {
   if (recentUpdateIds.has(updateId)) return true;
   recentUpdateIds.add(updateId);
   if (recentUpdateIds.size > 1000) recentUpdateIds.delete(recentUpdateIds.values().next().value);
+
+  if (hasDb(env) && envFlag(env?.DEDUPE_D1, true)) {
+    try {
+      const now = nowS();
+      const token = `${now}:${Math.random().toString(36).slice(2, 10)}`;
+      const d = await db(env);
+      const res = await d
+        .prepare(
+          "INSERT INTO update_dedupe (id, exp, tok) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET exp = excluded.exp, tok = excluded.tok WHERE update_dedupe.exp < ?"
+        )
+        .bind(updateId, now + UPDATE_DEDUPE_TTL_S, token, now)
+        .run();
+      const changed = didMutate(res);
+      if (changed !== null) return !changed;
+      const row = await d.prepare("SELECT tok FROM update_dedupe WHERE id = ?").bind(updateId).first();
+      return row?.tok !== token;
+    } catch {
+      // Fall through to KV / isolate dedupe if D1 is unavailable.
+    }
+  }
 
   if (!env?.GROUP_SETTINGS || !envFlag(env?.DEDUPE_KV, false)) return false;
   try {

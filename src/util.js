@@ -1,4 +1,4 @@
-import { GENERIC_USER_AGENT, PROXY_COOLDOWN_MS, PROXY_FAILURE_THRESHOLD, PROXY_TIMEOUT_MS, config } from "./config.js";
+import { GENERIC_USER_AGENT, PROXY_TIMEOUT_MS, config } from "./config.js";
 
 export function normalizeDigits(str) {
   return String(str ?? "")
@@ -183,36 +183,37 @@ export async function fetchJson(url, headers = {}, timeoutMs = PROXY_TIMEOUT_MS)
 }
 
 
-// Hosts that keep failing (5xx, 403, 429, timeouts) are skipped for a cooldown period so
-// dead mirrors don't cost a request and a timeout on every link.
-const proxyHealth = new Map();
+const textEncoder = new TextEncoder();
 
-function isProxyHealthy(host) {
-  const h = proxyHealth.get(host);
-  return !h || Date.now() >= h.skipUntil;
-}
-
-export function recordProxyResult(host, ok) {
-  if (ok) {
-    proxyHealth.delete(host);
-    return;
+export function timingSafeEqualString(a, b) {
+  const x = textEncoder.encode(String(a));
+  const y = textEncoder.encode(String(b));
+  let diff = x.length ^ y.length;
+  const len = Math.max(x.length, y.length);
+  for (let i = 0; i < len; i++) {
+    diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
   }
-  const h = proxyHealth.get(host) || { failures: 0, skipUntil: 0 };
-  h.failures += 1;
-  if (h.failures >= PROXY_FAILURE_THRESHOLD) {
-    h.skipUntil = Date.now() + PROXY_COOLDOWN_MS;
-    h.failures = 0;
+  return diff === 0;
+}
+
+export function deepEqualJson(a, b) {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqualJson(a[i], b[i])) return false;
+    }
+    return true;
   }
-  proxyHealth.set(host, h);
-}
-
-export function isProxyFailureStatus(status) {
-  return status >= 500 || status === 403 || status === 429;
-}
-
-export function pickHealthyProxies(hosts) {
-  const healthy = hosts.filter(isProxyHealthy);
-  return healthy.length > 0 ? healthy : hosts;
+  const ka = Object.keys(a).filter((k) => a[k] !== undefined);
+  const kb = Object.keys(b).filter((k) => b[k] !== undefined);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !deepEqualJson(a[k], b[k])) return false;
+  }
+  return true;
 }
 
 

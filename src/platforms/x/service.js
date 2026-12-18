@@ -145,7 +145,7 @@ export async function resolveX(target, opts = {}) {
   if (!target) return null;
   const topN = typeof opts.top === "number" ? opts.top : opts.top ? 5 : 0;
   const topReplies = Math.min(10, Math.max(0, Number(opts.topReplies || topN) || 0));
-  if (opts.preferSlave && !opts.skipOffload && offloadAvailable()) {
+  if (opts.preferSlave && !opts.skipOffload && offloadAvailable("xResolve")) {
     const cleanOpts = {
       withParent: Boolean(opts.withParent || opts.up),
       topReplies,

@@ -135,12 +135,85 @@ async function priceWeeksJob({ keys, length }) {
   return fetchTgjuHistory(keys.slice(0, 40), Number(length) || 400);
 }
 
+const MAX_UPLOAD_REDIRECTS = 5;
+
+function isPrivateIpv4(host) {
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const o = m.slice(1).map(Number);
+  if (o.some((n) => n > 255)) return true;
+  const [a, b] = o;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+function isBlockedHostname(rawHost) {
+  const host = String(rawHost || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!host) return true;
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".localdomain")) {
+    return true;
+  }
+  if (/^0x[0-9a-f]+$/i.test(host) || /^\d+$/.test(host)) return true;
+  if (isPrivateIpv4(host)) return true;
+  if (host.includes(":")) {
+    if (host === "::" || host === "::1" || host.startsWith("fe8") || host.startsWith("fe9") || host.startsWith("fea") || host.startsWith("feb") || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("ff")) {
+      return true;
+    }
+    const mappedV4 = host.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i);
+    if (mappedV4) return isPrivateIpv4(mappedV4[1]);
+    if (host.startsWith("::ffff:")) return true;
+  }
+  return false;
+}
+
+export function assertSafeMediaUrl(rawUrl) {
+  let u;
+  try {
+    u = new URL(String(rawUrl || ""));
+  } catch {
+    throw new JobError("upload: invalid media URL");
+  }
+  if (u.protocol !== "https:") throw new JobError("upload: media URL must use https");
+  if (u.username || u.password) throw new JobError("upload: credentials in media URL are not allowed");
+  if (isBlockedHostname(u.hostname)) throw new JobError("upload: blocked media host");
+  return u.toString();
+}
+
+async function fetchSafeMedia(initialUrl, signal) {
+  let current = assertSafeMediaUrl(initialUrl);
+  for (let hop = 0; hop <= MAX_UPLOAD_REDIRECTS; hop++) {
+    const res = await fetch(current, {
+      headers: { "User-Agent": "TelegramBot (like TwitterBot)" },
+      redirect: "manual",
+      signal,
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      res.body?.cancel().catch(() => {});
+      if (!loc || hop === MAX_UPLOAD_REDIRECTS) {
+        return { res: null, error: "Too many redirects" };
+      }
+      const next = new URL(loc, current).toString();
+      current = assertSafeMediaUrl(next);
+      continue;
+    }
+    return { res, error: null };
+  }
+  return { res: null, error: "Too many redirects" };
+}
+
 async function uploadJob({ botToken, endpoint, field, fields, item, maxBytes }) {
-  if (!/^\d+:[\w-]+$/.test(String(botToken || ""))) throw new JobError("upload: no bot token");
+  const token = String(process.env?.BOT_TOKEN || botToken || "").trim();
+  if (!/^\d+:[\w-]+$/.test(token)) throw new JobError("upload: no bot token");
   if (!["sendVideo", "sendAnimation", "sendPhoto"].includes(endpoint)) throw new JobError("upload: wrong endpoint");
-  if (!/^https?:\/\//i.test(String(item?.url || "")) || !fields || typeof fields !== "object") {
+  if (!fields || typeof fields !== "object" || typeof item?.url !== "string") {
     throw new JobError("upload: no file or fields");
   }
+  const safeUrl = assertSafeMediaUrl(item.url);
   const limit = Math.min(Number(maxBytes) || MAX_BINARY_UPLOAD_BYTES, MAX_BINARY_UPLOAD_BYTES);
   const limitLabel = `${Math.round(limit / 1048576)} MB`;
   const signal = AbortSignal.timeout(UPLOAD_BUDGET_MS);
@@ -149,11 +222,11 @@ async function uploadJob({ botToken, endpoint, field, fields, item, maxBytes }) 
   let ct;
   let known = null;
   try {
-    media = await fetch(item.url, {
-      headers: { "User-Agent": "TelegramBot (like TwitterBot)" },
-      redirect: "follow",
-      signal,
-    });
+    const fetched = await fetchSafeMedia(safeUrl, signal);
+    if (!fetched.res) {
+      return { messageId: null, error: fetched.error || "Download failed", stage: "source" };
+    }
+    media = fetched.res;
     if (!media.ok) {
       media.body?.cancel().catch(() => {});
       return { messageId: null, error: `HTTP ${media.status}`, stage: "source" };
@@ -170,6 +243,7 @@ async function uploadJob({ botToken, endpoint, field, fields, item, maxBytes }) 
       return { messageId: null, error: "Proxy returned HTML instead of media", stage: "source" };
     }
   } catch (err) {
+    if (err instanceof JobError) throw err;
     return { messageId: null, error: err?.message || "Download failed", stage: "source" };
   }
 
@@ -177,7 +251,7 @@ async function uploadJob({ botToken, endpoint, field, fields, item, maxBytes }) 
     const multipart = buildStreamingMultipart(fields, field, mediaFileName(item, ct), ct || "application/octet-stream", media.body, limit);
     const headers = { "Content-Type": multipart.contentType };
     if (known !== null) headers["Content-Length"] = String(known + multipart.overhead);
-    const res = await fetch(`https://api.telegram.org/bot${botToken}/${endpoint}`, {
+    const res = await fetch(`https://api.telegram.org/bot${token}/${endpoint}`, {
       method: "POST",
       headers,
       body: multipart.stream,

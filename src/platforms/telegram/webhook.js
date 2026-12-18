@@ -7,24 +7,11 @@ import { answerPriceWords } from "../../features/prices/bot.js";
 import { matchPriceWords } from "../../features/prices/catalog.js";
 import { handleTrackCallback } from "../../features/tracking.js";
 import { handleMyChatMember, notifyOwnerOfTrigger } from "../../master/notify.js";
-import { logError } from "../../util.js";
+import { logError, timingSafeEqualString } from "../../util.js";
 import { extractTargets, processTargets } from "../target-router.js";
 import { messageDestination, recordSentMessages } from "./client.js";
 
 const LINK_COMMANDS = new Set(["up", "top", "img", "t"]);
-const textEncoder = new TextEncoder();
-
-function timingSafeEqualString(a, b) {
-  const x = textEncoder.encode(String(a));
-  const y = textEncoder.encode(String(b));
-  let diff = x.length ^ y.length;
-  const len = Math.max(x.length, y.length);
-  for (let i = 0; i < len; i++) {
-    diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
-  }
-  return diff === 0;
-}
-
 export function verifyWebhookSecret(request, env) {
   const expected = env?.WEBHOOK_SECRET;
   if (!expected) return { ok: false, status: 503, message: "Webhook secret not configured" };

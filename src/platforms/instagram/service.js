@@ -9,7 +9,7 @@ export async function resolveInstagram(envOrTarget, maybeTarget = null, opts = {
   const env = hasEnv ? envOrTarget : {};
   if (!target) return null;
 
-  if (!opts.skipOffload && offloadAvailable()) {
+  if (!opts.skipOffload && offloadAvailable("instagram")) {
     const out = await offload("instagram", { target, igProxies: env?.IG_PROXIES || "" }, 5500);
     if (out.ok && out.result) return out.result;
   }

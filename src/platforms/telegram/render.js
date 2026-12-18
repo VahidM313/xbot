@@ -643,7 +643,7 @@ async function uploadSingleMediaBytes(botToken, chatId, replyParams, item, capti
 }
 
 async function uploadMedia(botToken, chatId, replyParams, item, captionHtml) {
-  if (offloadAvailable()) {
+  if (offloadAvailable("upload")) {
     const { endpoint, field } = mediaMethodFor(item);
     const fields = uploadFields(chatId, replyParams, item, captionHtml);
     const out = await offload("upload", { botToken, endpoint, field, fields, item: { url: item.url, type: item.type }, maxBytes: MAX_BINARY_UPLOAD_BYTES }, 58000);

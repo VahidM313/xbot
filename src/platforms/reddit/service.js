@@ -9,7 +9,7 @@ export async function resolveReddit(envOrTarget, maybeTarget = null, opts = {}) 
   const env = hasEnv ? envOrTarget : {};
   if (!target) return null;
 
-  if (!opts.skipOffload && offloadAvailable()) {
+  if (!opts.skipOffload && offloadAvailable("reddit")) {
     const out = await offload("reddit", { target }, 12000);
     if (out.ok && out.result) return out.result;
   }

@@ -1,7 +1,7 @@
 import { MAX_TARGETS_PER_MESSAGE } from "../config.js";
 import { channelSignature, favOf, modeFor, postKinds, typesMatch } from "../data/follow-service.js";
 import { chatRepo, isOwner, trackRepo } from "../data/repos.js";
-import { stateGetJson, statePutJson } from "../data/store.js";
+import { stateDelete, stateGetJson, statePutJson, claimStateKey } from "../data/store.js";
 import { offload, offloadAvailable, renderCardBytes } from "../slave/client.js";
 import { buildReplyParameters, recordSentMessages, tgCall } from "../platforms/telegram/client.js";
 import { sendImages } from "../platforms/telegram/media-send.js";
@@ -58,7 +58,7 @@ export function activityTier(lastPostAtS, nowS = Math.floor(Date.now() / 1000)) 
   return 30;
 }
 
-export async function deliverTrackedPost(env, dest, { postId, handle, channel = null, mode = "msg", theme = "dark", labelPrefix = "", replyParams = null, replyMarkup = null, allowReply = true, cache = null } = {}) {
+export async function deliverTrackedPost(env, dest, { postId, handle, channel = null, mode = "msg", theme = "dark", labelPrefix = "", replyParams = null, replyMarkup = null, allowReply = true, cache = null, onSkip = null } = {}) {
   const target = parseXTarget(`https://x.com/${handle || "i"}/status/${postId}`);
   if (mode === "img") {
     const cardKey = `${postId}:${theme}`;
@@ -67,7 +67,10 @@ export async function deliverTrackedPost(env, dest, { postId, handle, channel = 
       resolvedCards = await resolveXCards(target, { theme, up: true, top: 0 });
       if (cache && resolvedCards) cache.cards.set(cardKey, resolvedCards);
     }
-    if (!allowReply && resolvedCards?.isReply) return null;
+    if (!allowReply && resolvedCards?.isReply) {
+      onSkip?.("reply");
+      return null;
+    }
     let images = cache?.images.get(cardKey);
     if (!images) {
       images = [];
@@ -101,7 +104,10 @@ export async function deliverTrackedPost(env, dest, { postId, handle, channel = 
     if (cache && resolved) cache.resolved.set(resolvedKey, resolved);
   }
   if (!resolved) return null;
-  if (!allowReply && resolved.kind === "post" && resolved.isReply) return null;
+  if (!allowReply && resolved.kind === "post" && resolved.isReply) {
+    onSkip?.("reply");
+    return null;
+  }
   return presentX(env, dest, replyParams, resolved, { labelPrefix, channel, replyMarkup });
 }
 
@@ -151,7 +157,7 @@ async function fetchFeedsBatch(handleSpecs, seenByHandle = {}) {
   if (handleSpecs.length === 0) return results;
 
   let remaining = handleSpecs;
-  if (offloadAvailable()) {
+  if (offloadAvailable("feeds")) {
     const missing = [];
     for (let start = 0; start < handleSpecs.length; start += OFFLOAD_FEED_CHUNK) {
       const chunk = handleSpecs.slice(start, start + OFFLOAD_FEED_CHUNK);
@@ -170,7 +176,7 @@ async function fetchFeedsBatch(handleSpecs, seenByHandle = {}) {
         });
       } else {
         missing.push(...chunk);
-        if (!offloadAvailable()) {
+        if (!offloadAvailable("feeds")) {
           missing.push(...handleSpecs.slice(start + OFFLOAD_FEED_CHUNK));
           break;
         }
@@ -345,6 +351,15 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
         const isThreadFollow = (t.entity.users[handle] || []).includes("trd");
         let isThread = false;
         if (isThreadFollow && !repliedToId(post)) {
+          const favRule = favOf(t.entity, handle);
+          const likes = likesOf(post);
+          const nonThreadMatch = postMatchesEntity(t.entity, handle, post, false);
+          const belowThreadThreshold = likes < favRule.threshold(["trd"]);
+          const belowNonThreadThreshold = !nonThreadMatch || likes < nonThreadMatch.threshold;
+          if (belowThreadThreshold && belowNonThreadThreshold) {
+            // Defer without hitting fetchThread until likes can satisfy at least one matching rule
+            continue;
+          }
           if (!threadFlagCache.has(post.id)) {
             const th = await fetchThread(post.id).catch(() => []);
             threadFlagCache.set(post.id, th.length > 1);
@@ -379,6 +394,7 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
         const channelInfo = t.channel ? { stats: t.channel.stats, signature: await signatureFor(t) } : null;
         const destChatId = typeof dest === "object" ? dest.chat_id : dest;
         let id = null;
+        let skipped = false;
         const sentIds = await recordSentMessages(destChatId, async () => {
           id = await deliverTrackedPost(env, dest, {
             postId: post.id,
@@ -389,6 +405,7 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
             replyMarkup,
             allowReply: (t.entity.users[handle] || []).includes("rep"),
             cache: deliveryCache,
+            onSkip: () => { skipped = true; },
           });
         });
         if (!t.listName && sentIds.length) {
@@ -400,7 +417,7 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
           liked[likedKey] = nowS;
           likedChanged = true;
         }
-        if (compareIds(post.id, seen[seenKey] || "") > 0) {
+        if ((id || skipped) && compareIds(post.id, seen[seenKey] || "") > 0) {
           seen[seenKey] = post.id;
           seenChanged = true;
         }
@@ -456,14 +473,59 @@ export async function handleTrackCallback(env, cq) {
 
   if (approval) {
     const { listName, handle, postId, dest: chDest } = approval;
+    const lockKey = `rev:lock:${postId}:${chDest}`;
+    const claimed = await claimStateKey(env, lockKey, { ttl: REVIEW_TOKEN_TTL_S }).catch(() => true);
+    if (!claimed) {
+      await tgCall(env.BOT_TOKEN, "answerCallbackQuery", {
+        callback_query_id: cq.id,
+        text: "Already approved or posting.",
+      });
+      return true;
+    }
+
     const track = await trackRepo.loadTrackConfig(env);
     const list = track.lists?.[listName];
+    const normHandle = normalizeXHandle(handle) || handle;
+    const allowReply = list ? (list.users?.[normHandle] || []).includes("rep") : true;
     const signature = list ? await resolveChannelSignature(env, list, chDest) : "";
+
+    const cache = createDeliveryCache();
+    let mode = "msg";
+    let theme = "dark";
+    if (list) {
+      const target = parseXTarget(`https://x.com/${normHandle || "i"}/status/${postId}`);
+      const resolved = await resolveX(target, { up: true }).catch(() => null);
+      if (resolved) {
+        cache.resolved.set(String(postId), resolved);
+        const kinds =
+          resolved.kind === "thread"
+            ? ["trd"]
+            : resolved.kind === "article"
+              ? ["art"]
+              : postKinds(resolved.post, false);
+        ({ mode, theme } = modeFor(list, normHandle, kinds));
+      } else {
+        ({ mode, theme } = modeFor(list, normHandle, []));
+      }
+    }
+
     const id = await deliverTrackedPost(env, chDest, {
       postId,
-      handle,
+      handle: normHandle,
       channel: list ? { stats: list.stats, signature } : { stats: true },
+      mode,
+      theme,
+      allowReply,
+      cache,
     });
+    if (!id) {
+      await stateDelete(env, lockKey).catch(() => {});
+      await tgCall(env.BOT_TOKEN, "answerCallbackQuery", {
+        callback_query_id: cq.id,
+        text: "Failed to post",
+      });
+      return true;
+    }
     await tgCall(env.BOT_TOKEN, "editMessageReplyMarkup", {
       chat_id: cq.message.chat.id,
       message_id: cq.message.message_id,
@@ -471,7 +533,7 @@ export async function handleTrackCallback(env, cq) {
     }).catch(() => {});
     await tgCall(env.BOT_TOKEN, "answerCallbackQuery", {
       callback_query_id: cq.id,
-      text: id ? "Posted to channel" : "Failed to post",
+      text: "Posted to channel",
     });
     return true;
   }

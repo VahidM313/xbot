@@ -79,19 +79,19 @@ export async function handleCfgCommand(ctx) {
 
   if (sub === "routine") {
     const cfg = await priceRepo.loadPriceConfig(env);
-    const routines = { ...(cfg.routines || {}) };
-    const cur = routines[chatId] || { enabled: false };
+    const cur = cfg.routines?.[chatId] || { enabled: false };
     const v = String(args[1] || "").toLowerCase();
+    let next;
     if (v === "off") {
-      routines[chatId] = { ...cur, enabled: false };
+      next = { ...cur, enabled: false };
     } else if (v === "on") {
       const thread = ctx.message.is_topic_message && ctx.message.message_thread_id ? ctx.message.message_thread_id : cur.thread || null;
-      routines[chatId] = { ...cur, enabled: true, mode: "6h", thread };
+      next = { ...cur, enabled: true, mode: "6h", thread };
     } else {
       return ctx.reply("Usage: <code>/cfg routine on|off</code> (۰۰:۰۰، ۰۶:۰۰، ۱۲:۰۰، ۱۸:۰۰)");
     }
-    await priceRepo.savePriceConfig(env, { ...cfg, routines });
-    return ctx.reply(`ارسال ۶ ساعته قیمت: <code>${routines[chatId].enabled ? "on" : "off"}</code>`);
+    await priceRepo.savePriceRoutine(env, chatId, next);
+    return ctx.reply(`ارسال ۶ ساعته قیمت: <code>${next.enabled ? "on" : "off"}</code>`);
   }
 
   return ctx.reply("Usage: <code>/cfg [x|ig|reddit|words|lang|src|routine] ...</code>");

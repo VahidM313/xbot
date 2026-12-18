@@ -1,7 +1,7 @@
 import { config } from "../../config.js";
 import { chatRepo, priceRepo } from "../../data/repos.js";
 import { offload, offloadAvailable } from "../../slave/client.js";
-import { escapeHtml } from "../../util.js";
+import { deepEqualJson, escapeHtml } from "../../util.js";
 import { messageDestination, recordSentMessages } from "../../platforms/telegram/client.js";
 import { replyTextSpec, tableSpec } from "../../platforms/telegram/message.js";
 import { sendMessageSpec } from "../../platforms/telegram/render.js";
@@ -79,7 +79,7 @@ async function loadSourcesFast(nowMs, { fresh = false, needStocks = true, needEn
   ) {
     return sourcesCache.sources;
   }
-  if (offloadAvailable() && needYahoo) {
+  if (offloadAvailable("prices") && needYahoo) {
     const out = await offload("prices", { nowMs, ...(plan ? { plan } : {}) }, 9_000);
     if (out.ok && out.result) {
       sourcesCache = { ts: nowMs, sources: out.result, hasStocks: true, hasYahoo: true, hasEnergyPages: true };
@@ -654,6 +654,15 @@ export async function handleExcCommand(env, message, args = [], nowMs = Date.now
 
 /* ---------- /alert & Cron Routine ---------- */
 
+let alertIdSeq = 0;
+
+function newAlertId(itemId) {
+  alertIdSeq = (alertIdSeq + 1) % 1296;
+  const t = Date.now().toString(36).slice(-4);
+  const s = alertIdSeq.toString(36).padStart(2, "0");
+  return `${itemId}_${t}${s}`;
+}
+
 function parseAlertStep(raw, item) {
   const s = String(raw || "").trim().replace(/,/g, "");
   const m = s.match(/^\$?(\d+(?:\.\d+)?)\s*(%|p|k|m|b|t|d|\$|b\$|m\$|bt|mt)?\$?$/i);
@@ -687,15 +696,13 @@ export async function handleAlertCommand(env, message, args = []) {
   const cfg = await priceRepo.loadPriceConfig(env);
 
   if (sub === "off") {
-    const nextAlerts = (cfg.alerts || []).filter((a) => String(a.chatId) !== chatId);
-    await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts });
+    await priceRepo.clearChatAlerts(env, chatId);
     return sendMessageSpec(env, dest, replyTextSpec(["Cleared all price alerts for this chat."], { replyTo: message.message_id }));
   }
 
   if (sub === "del" && args[1]) {
     const id = args[1];
-    const nextAlerts = (cfg.alerts || []).filter((a) => !(String(a.chatId) === chatId && a.id === id));
-    await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts });
+    await priceRepo.deletePriceAlert(env, chatId, id);
     return sendMessageSpec(env, dest, replyTextSpec([`Removed alert <code>${escapeHtml(id)}</code>.`], { replyTo: message.message_id }));
   }
 
@@ -704,9 +711,7 @@ export async function handleAlertCommand(env, message, args = []) {
     if (!Number.isFinite(step) || step < 5 || step > 1440) {
       return sendMessageSpec(env, dest, replyTextSpec(["Usage: <code>/alert every 60</code> (minutes)"], { replyTo: message.message_id }));
     }
-    const routines = { ...(cfg.routines || {}) };
-    routines[chatId] = { ...(routines[chatId] || {}), enabled: true, everyMin: Math.round(step) };
-    await priceRepo.savePriceConfig(env, { ...cfg, routines });
+    await priceRepo.savePriceRoutine(env, chatId, { ...(cfg.routines?.[chatId] || {}), enabled: true, everyMin: Math.round(step) });
     return sendMessageSpec(env, dest, replyTextSpec([`Routine interval set to every ${Math.round(step)} min.`], { replyTo: message.message_id }));
   }
 
@@ -727,7 +732,7 @@ export async function handleAlertCommand(env, message, args = []) {
       }
       const now = validNumber(message?.date) ? message.date * 1000 : Date.now();
       const alert = {
-        id: `${item.id}_${Date.now().toString(36).slice(-4)}`,
+        id: newAlertId(item.id),
         chatId,
         itemId: item.id,
         kind: "step",
@@ -738,8 +743,7 @@ export async function handleAlertCommand(env, message, args = []) {
         createdAt: now,
         lastFiredAt: 0,
       };
-      const nextAlerts = [...(cfg.alerts || []), alert];
-      await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts });
+      await priceRepo.addPriceAlert(env, alert);
       return sendMessageSpec(
         env,
         dest,
@@ -757,7 +761,7 @@ export async function handleAlertCommand(env, message, args = []) {
     const dir = op === ">" || op === "above" ? "above" : "below";
     const now = validNumber(message?.date) ? message.date * 1000 : Date.now();
     const alert = {
-      id: `${item.id}_${Date.now().toString(36).slice(-4)}`,
+      id: newAlertId(item.id),
       chatId,
       itemId: item.id,
       dir,
@@ -765,8 +769,7 @@ export async function handleAlertCommand(env, message, args = []) {
       createdAt: now,
       lastFiredAt: 0,
     };
-    const nextAlerts = [...(cfg.alerts || []), alert];
-    await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts });
+    await priceRepo.addPriceAlert(env, alert);
     return sendMessageSpec(
       env,
       dest,
@@ -908,6 +911,24 @@ export async function runCryptoPricesTick(env, nowMs = Date.now()) {
   const cryptoAlerts = (cfg.alerts || []).filter((a) => CRYPTO_ITEM_IDS.has(a.itemId));
   if (cryptoAlerts.length === 0) return { checked: false, sentAlerts: 0 };
 
+  const cryptoChatIds = [...new Set(cryptoAlerts.map((a) => String(a.chatId)))];
+  const prefsEntries = await Promise.all(
+    cryptoChatIds.map(async (cid) => [cid, await chatRepo.getChatPricePrefs(env, cid)])
+  );
+  const sourcesByChat = new Map(
+    prefsEntries.map(([cid, prefs]) => [cid, mergeLegacySources(prefs.priceSources, cfg, cid)])
+  );
+  const langByChat = new Map(prefsEntries.map(([cid, prefs]) => [cid, prefs.lang]));
+
+  const eligibleAlerts = cryptoAlerts.filter((a) => {
+    const item = ITEM_BY_ID.get(a.itemId);
+    const chatSrc = sourcesByChat.get(String(a.chatId));
+    const overrideSrc = chatSrc?.items?.[a.itemId] || (item ? chatSrc?.cats?.[item.cat] : null) || chatSrc?.default || null;
+    // Skip alerts explicitly pinned to a non-isig source; runPrices evaluates those against the chosen source.
+    return !overrideSrc || overrideSrc === "isig";
+  });
+  if (eligibleAlerts.length === 0) return { checked: false, sentAlerts: 0 };
+
   const isig = await fetchIsig();
   if (!isig || Object.keys(isig).length === 0) return { checked: false, sentAlerts: 0 };
 
@@ -917,18 +938,16 @@ export async function runCryptoPricesTick(env, nowMs = Date.now()) {
   const snaps = buildSnapshotsFromSources({ isig }, null, null, nowMs);
   const byId = new Map(snaps.map((s) => [s.id, s]));
   const triggeredByChat = new Map();
-  let alertsChanged = false;
-  const nextAlerts = (cfg.alerts || []).map((a) => {
-    if (!CRYPTO_ITEM_IDS.has(a.itemId)) return a;
+  const changedAlerts = [];
+  for (const a of eligibleAlerts) {
     const snap = byId.get(a.itemId);
     const updated = evaluateAlert(a, snap, nowMs, triggeredByChat);
-    if (updated !== a) alertsChanged = true;
-    return updated;
-  });
+    if (updated !== a) changedAlerts.push(updated);
+  }
 
-  const sentAlerts = triggeredByChat.size > 0 ? await dispatchAlertNotifications(env, triggeredByChat, nowMs) : 0;
-  if (alertsChanged) {
-    await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts });
+  const sentAlerts = triggeredByChat.size > 0 ? await dispatchAlertNotifications(env, triggeredByChat, nowMs, langByChat) : 0;
+  if (changedAlerts.length > 0) {
+    await priceRepo.updatePriceAlerts(env, changedAlerts);
   }
   return { checked: true, sentAlerts };
 }
@@ -974,7 +993,7 @@ export async function runPrices(env, nowMs = Date.now(), { enforceMarketHours = 
 
   const shallowTgju = snaps.filter((s) => s.sources?.tgju && Object.keys(nextHist[s.id] || {}).length < 30);
   if (shallowTgju.length > 0) {
-    const canOffload = offloadAvailable();
+    const canOffload = offloadAvailable("priceWeeks");
     const batch = canOffload ? shallowTgju : shallowTgju.slice(0, LOCAL_BACKFILL_BATCH);
     const keys = batch.map((s) => s.sources.tgju);
     const offloaded = canOffload ? await offload("priceWeeks", { keys, length: HISTORY_KEEP_DAYS }, 15_000) : null;
@@ -1013,9 +1032,9 @@ export async function runPrices(env, nowMs = Date.now(), { enforceMarketHours = 
       ...(plan.windows?.iranOfficial ? { lastOfficialAt: nowMs } : {}),
       ...(histDirty ? { lastHistWriteAt: nowMs } : {}),
     };
-    const metaChanged = JSON.stringify(nextMeta) !== JSON.stringify(meta || {});
+    const metaChanged = !deepEqualJson(nextMeta, meta || {});
     const stripped = stripHistories(sources);
-    const lastChanged = JSON.stringify(stripped) !== JSON.stringify(lastSaved || {});
+    const lastChanged = !deepEqualJson(stripped, lastSaved || {});
     const writes = [];
     if (metaChanged) writes.push(priceRepo.savePriceMeta(env, nextMeta).catch(() => {}));
     if (lastChanged) writes.push(priceRepo.savePriceLast(env, stripped).catch(() => {}));
@@ -1032,8 +1051,8 @@ export async function runPrices(env, nowMs = Date.now(), { enforceMarketHours = 
   );
   const alertLangByChat = new Map(alertPrefs.map(([cid, prefs]) => [cid, prefs.lang]));
   const triggeredByChat = new Map();
-  let alertsChanged = false;
-  const nextAlerts = (cfg.alerts || []).map((a) => {
+  const changedAlerts = [];
+  for (const a of cfg.alerts || []) {
     const baseSnap = byId.get(a.itemId);
     const chatSrc = alertSourcesByChat.get(String(a.chatId));
     const overrideSrc = chatSrc?.items?.[a.itemId] || (baseSnap ? chatSrc?.cats?.[baseSnap.cat] : null) || chatSrc?.default || null;
@@ -1042,9 +1061,8 @@ export async function runPrices(env, nowMs = Date.now(), { enforceMarketHours = 
       ? { ...baseSnap, price: altEntry.price, source: altEntry.source, time: altEntry.time || "" }
       : baseSnap;
     const updated = evaluateAlert(a, snap, nowMs, triggeredByChat);
-    if (updated !== a) alertsChanged = true;
-    return updated;
-  });
+    if (updated !== a) changedAlerts.push(updated);
+  }
 
   const sentAlerts = await dispatchAlertNotifications(env, triggeredByChat, nowMs, alertLangByChat);
 
@@ -1055,7 +1073,7 @@ export async function runPrices(env, nowMs = Date.now(), { enforceMarketHours = 
     return Boolean(slotId && r.lastSlot !== slotId);
   });
   let sentRoutines = 0;
-  let routinesChanged = false;
+  const changedRoutines = [];
   const ROUTINE_CONCURRENCY = 3;
 
   for (let i = 0; i < dueRoutines.length; i += ROUTINE_CONCURRENCY) {
@@ -1078,16 +1096,18 @@ export async function runPrices(env, nowMs = Date.now(), { enforceMarketHours = 
         if (sentIds.length) await chatRepo.rememberRmIds(env, chatId, sentIds).catch(() => {});
         if (id) {
           sentRoutines++;
-          nextRoutines[chatId] = { ...r, ...(slotId ? { lastSlot: slotId } : {}), lastDay: today, lastSentAt: nowMs };
-          routinesChanged = true;
+          const updatedRoutine = { ...r, ...(slotId ? { lastSlot: slotId } : {}), lastDay: today, lastSentAt: nowMs };
+          nextRoutines[chatId] = updatedRoutine;
+          changedRoutines.push([chatId, updatedRoutine]);
         }
       })
     );
   }
 
-  if (alertsChanged || routinesChanged) {
-    await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts, routines: nextRoutines });
-  }
+  const stateWrites = [];
+  if (changedAlerts.length > 0) stateWrites.push(priceRepo.updatePriceAlerts(env, changedAlerts));
+  if (changedRoutines.length > 0) stateWrites.push(priceRepo.updatePriceRoutines(env, changedRoutines));
+  if (stateWrites.length > 0) await Promise.all(stateWrites);
 
   return { updated: true, sentRoutines, sentAlerts, histWrites, windows: plan?.windows || null };
 }

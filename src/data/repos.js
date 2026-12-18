@@ -1,5 +1,7 @@
 import { IG_GROUP_KEY_PREFIX, TELEGRAPH_TOKEN_KV_KEY } from "../config.js";
 import {
+  getDb,
+  hasD1,
   kvDelete,
   kvGet,
   kvGetJson,
@@ -9,6 +11,7 @@ import {
   kvPutJson,
   priceHistLoad,
   priceHistSaveDelta,
+  runD1Batch,
   stateDelete,
   stateGetJson,
   statePutJson,
@@ -484,13 +487,196 @@ export function normalizePriceConfig(raw) {
   return { ...base, chats, alerts, routines, legacySrc, migratedChats };
 }
 
+async function migrateLegacyPriceTables(env, rawCfg) {
+  const cfg = normalizePriceConfig(rawCfg);
+  const d = await getDb(env);
+  if (!d) return cfg;
+  const needAlerts = !cfg.alertsMigrated;
+  const needRoutines = !cfg.routinesMigrated;
+  if (!needAlerts && !needRoutines) return cfg;
+
+  const stmts = [];
+  if (needAlerts) {
+    const insertAlert = d.prepare(
+      "INSERT INTO price_alerts (id, chat_id, item_id, data) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
+    );
+    for (const a of cfg.alerts || []) {
+      if (!a?.id || !a?.chatId || !a?.itemId) continue;
+      stmts.push(insertAlert.bind(String(a.id), String(a.chatId), String(a.itemId), JSON.stringify(a)));
+    }
+  }
+  if (needRoutines) {
+    const insertRoutine = d.prepare(
+      "INSERT INTO price_routines (chat_id, data) VALUES (?, ?) ON CONFLICT(chat_id) DO NOTHING"
+    );
+    for (const [cid, r] of Object.entries(cfg.routines || {})) {
+      if (!r || typeof r !== "object") continue;
+      stmts.push(insertRoutine.bind(String(cid), JSON.stringify(r)));
+    }
+  }
+  await runD1Batch(env, stmts);
+
+  const metaOnly = { ...cfg };
+  delete metaOnly.alerts;
+  delete metaOnly.routines;
+  metaOnly.alertsMigrated = true;
+  metaOnly.routinesMigrated = true;
+  await statePutJson(env, PRICE_CFG_KEY, metaOnly);
+  return { ...metaOnly, alerts: cfg.alerts, routines: cfg.routines };
+}
+
 export const priceRepo = {
   async loadPriceConfig(env) {
-    const cfg = await stateGetJson(env, PRICE_CFG_KEY).catch(() => null);
-    return normalizePriceConfig(cfg);
+    const raw = await stateGetJson(env, PRICE_CFG_KEY).catch(() => null);
+    if (!hasD1(env)) return normalizePriceConfig(raw);
+    const migrated = raw && (!raw.alertsMigrated || !raw.routinesMigrated)
+      ? await migrateLegacyPriceTables(env, raw)
+      : normalizePriceConfig(raw);
+    const d = await getDb(env);
+    const [alertRows, routineRows] = await Promise.all([
+      d.prepare("SELECT data FROM price_alerts").all(),
+      d.prepare("SELECT chat_id, data FROM price_routines").all(),
+    ]);
+    const alerts = [];
+    for (const r of alertRows?.results || []) {
+      try {
+        alerts.push(JSON.parse(r.data));
+      } catch {
+        // skip corrupted row
+      }
+    }
+    const routines = {};
+    for (const r of routineRows?.results || []) {
+      try {
+        routines[String(r.chat_id)] = JSON.parse(r.data);
+      } catch {
+        // skip corrupted row
+      }
+    }
+    return { ...migrated, alerts, routines, alertsMigrated: true, routinesMigrated: true };
   },
-  savePriceConfig(env, cfg) {
-    return statePutJson(env, PRICE_CFG_KEY, cfg);
+  async savePriceConfig(env, cfg) {
+    if (!hasD1(env)) return statePutJson(env, PRICE_CFG_KEY, cfg);
+    const normalized = normalizePriceConfig(cfg);
+    const d = await getDb(env);
+    const stmts = [
+      d.prepare("DELETE FROM price_alerts"),
+      d.prepare("DELETE FROM price_routines"),
+    ];
+    const insertAlert = d.prepare(
+      "INSERT INTO price_alerts (id, chat_id, item_id, data) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET chat_id = excluded.chat_id, item_id = excluded.item_id, data = excluded.data"
+    );
+    for (const a of normalized.alerts || []) {
+      if (!a?.id || !a?.chatId || !a?.itemId) continue;
+      stmts.push(insertAlert.bind(String(a.id), String(a.chatId), String(a.itemId), JSON.stringify(a)));
+    }
+    const insertRoutine = d.prepare(
+      "INSERT INTO price_routines (chat_id, data) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET data = excluded.data"
+    );
+    for (const [cid, r] of Object.entries(normalized.routines || {})) {
+      if (!r || typeof r !== "object") continue;
+      stmts.push(insertRoutine.bind(String(cid), JSON.stringify(r)));
+    }
+    await runD1Batch(env, stmts);
+    const metaOnly = { ...normalized };
+    delete metaOnly.alerts;
+    delete metaOnly.routines;
+    metaOnly.alertsMigrated = true;
+    metaOnly.routinesMigrated = true;
+    return statePutJson(env, PRICE_CFG_KEY, metaOnly);
+  },
+  async loadPriceAlerts(env) {
+    return (await priceRepo.loadPriceConfig(env)).alerts || [];
+  },
+  async addPriceAlert(env, alert) {
+    if (!hasD1(env)) {
+      const cfg = await priceRepo.loadPriceConfig(env);
+      return statePutJson(env, PRICE_CFG_KEY, { ...cfg, alerts: [...(cfg.alerts || []), alert] });
+    }
+    await priceRepo.loadPriceConfig(env); // ensure legacy migration ran once
+    const d = await getDb(env);
+    await d
+      .prepare(
+        "INSERT INTO price_alerts (id, chat_id, item_id, data) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET chat_id = excluded.chat_id, item_id = excluded.item_id, data = excluded.data"
+      )
+      .bind(String(alert.id), String(alert.chatId), String(alert.itemId), JSON.stringify(alert))
+      .run();
+    return true;
+  },
+  async updatePriceAlerts(env, alerts) {
+    if (!Array.isArray(alerts) || alerts.length === 0) return;
+    if (!hasD1(env)) {
+      const cfg = await priceRepo.loadPriceConfig(env);
+      const byId = new Map(alerts.map((a) => [String(a.id), a]));
+      const next = (cfg.alerts || []).map((a) => byId.get(String(a.id)) || a);
+      return statePutJson(env, PRICE_CFG_KEY, { ...cfg, alerts: next });
+    }
+    const d = await getDb(env);
+    const stmt = d.prepare("UPDATE price_alerts SET data = ? WHERE id = ?");
+    await runD1Batch(
+      env,
+      alerts.map((a) => stmt.bind(JSON.stringify(a), String(a.id)))
+    );
+  },
+  async deletePriceAlert(env, chatId, alertId) {
+    if (!hasD1(env)) {
+      const cfg = await priceRepo.loadPriceConfig(env);
+      const next = (cfg.alerts || []).filter((a) => !(String(a.chatId) === String(chatId) && String(a.id) === String(alertId)));
+      return statePutJson(env, PRICE_CFG_KEY, { ...cfg, alerts: next });
+    }
+    const d = await getDb(env);
+    await d.prepare("DELETE FROM price_alerts WHERE id = ? AND chat_id = ?").bind(String(alertId), String(chatId)).run();
+    return true;
+  },
+  async clearChatAlerts(env, chatId) {
+    if (!hasD1(env)) {
+      const cfg = await priceRepo.loadPriceConfig(env);
+      const next = (cfg.alerts || []).filter((a) => String(a.chatId) !== String(chatId));
+      return statePutJson(env, PRICE_CFG_KEY, { ...cfg, alerts: next });
+    }
+    const d = await getDb(env);
+    await d.prepare("DELETE FROM price_alerts WHERE chat_id = ?").bind(String(chatId)).run();
+    return true;
+  },
+  async savePriceRoutine(env, chatId, routine) {
+    if (!hasD1(env)) {
+      const cfg = await priceRepo.loadPriceConfig(env);
+      const routines = { ...(cfg.routines || {}), [String(chatId)]: routine };
+      return statePutJson(env, PRICE_CFG_KEY, { ...cfg, routines });
+    }
+    await priceRepo.loadPriceConfig(env); // ensure legacy migration ran once
+    const d = await getDb(env);
+    await d
+      .prepare("INSERT INTO price_routines (chat_id, data) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET data = excluded.data")
+      .bind(String(chatId), JSON.stringify(routine))
+      .run();
+    return true;
+  },
+  async updatePriceRoutines(env, entries) {
+    if (!Array.isArray(entries) || entries.length === 0) return;
+    if (!hasD1(env)) {
+      const cfg = await priceRepo.loadPriceConfig(env);
+      const routines = { ...(cfg.routines || {}) };
+      for (const [cid, r] of entries) routines[String(cid)] = r;
+      return statePutJson(env, PRICE_CFG_KEY, { ...cfg, routines });
+    }
+    const d = await getDb(env);
+    const stmt = d.prepare("UPDATE price_routines SET data = ? WHERE chat_id = ?");
+    await runD1Batch(
+      env,
+      entries.map(([cid, r]) => stmt.bind(JSON.stringify(r), String(cid)))
+    );
+  },
+  async deletePriceRoutine(env, chatId) {
+    if (!hasD1(env)) {
+      const cfg = await priceRepo.loadPriceConfig(env);
+      const routines = { ...(cfg.routines || {}) };
+      delete routines[String(chatId)];
+      return statePutJson(env, PRICE_CFG_KEY, { ...cfg, routines });
+    }
+    const d = await getDb(env);
+    await d.prepare("DELETE FROM price_routines WHERE chat_id = ?").bind(String(chatId)).run();
+    return true;
   },
   getPriceSnapshot(env, src) {
     return stateGetJson(env, `${PRICE_SNAP_PREFIX}${src}`);
@@ -557,20 +743,18 @@ export async function forgetChat(env, chatId) {
   }
 
   const price = await priceRepo.loadPriceConfig(env);
-  let priceChanged = false;
   if (price.chats?.[id]) {
-    delete price.chats[id];
-    priceChanged = true;
+    const nextChats = { ...price.chats };
+    delete nextChats[id];
+    const metaOnly = { ...price, chats: nextChats };
+    delete metaOnly.alerts;
+    delete metaOnly.routines;
+    if (hasD1(env)) await statePutJson(env, PRICE_CFG_KEY, metaOnly);
+    else await priceRepo.savePriceConfig(env, { ...price, chats: nextChats });
   }
-  if (Array.isArray(price.alerts)) {
-    const before = price.alerts.length;
-    price.alerts = price.alerts.filter((a) => String(a.chatId) !== id);
-    if (price.alerts.length !== before) priceChanged = true;
-  }
-  if (price.routines?.[id]) {
-    delete price.routines[id];
-    priceChanged = true;
-  }
-  if (priceChanged) await priceRepo.savePriceConfig(env, price);
+  await Promise.all([
+    priceRepo.clearChatAlerts(env, id),
+    priceRepo.deletePriceRoutine(env, id),
+  ]);
   await stateDelete(env, `${RM_KEY_PREFIX}${id}`).catch(() => {});
 }

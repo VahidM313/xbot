@@ -9,7 +9,7 @@ compatibility_flags = ["nodejs_als"]
 # Then replace the id below with the generated namespace id before deploying.
 # KV holds settings, written only when they change: /cfg, /perm, /list, /ch,
 # spam blocks, and the Telegraph token (once).
-# Set DEDUPE_KV = "true" to also store update ids for redelivery protection.
+# Set DEDUPE_D1 = "false" to turn off D1 update_id dedupe; DEDUPE_KV = "true" for KV dedupe without D1.
 [[kv_namespaces]]
 binding = "GROUP_SETTINGS"
 id = "ee8d797e830a494a935f5c0fbff99a9c"
