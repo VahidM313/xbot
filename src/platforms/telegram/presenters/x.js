@@ -9,6 +9,7 @@ import { extractXMediaItems } from "../../x/media.js";
 import { displayText, getTranslation } from "../../x/translate.js";
 import { makeMessageSpec, noticeSpec, xHeaderHtml } from "../message.js";
 import {
+  collectSpecMedia,
   countRichBlocks,
   renderClassic,
   renderRich,
@@ -38,6 +39,31 @@ function mergeInstantViewButton(url, replyMarkup, buttonText) {
   return { ...(replyMarkup || {}), inline_keyboard: [ivRow, ...existing] };
 }
 
+function quotedThreadLinkHtml(tweetId, { channel = null, botUsername = "" } = {}) {
+  const id = String(tweetId || "").trim();
+  if (!/^\d+$/.test(id)) return "";
+  if (channel && botUsername) {
+    const cleanBot = String(botUsername).replace(/^@/, "");
+    return `<a href="https://t.me/${escapeHtml(cleanBot)}?start=t_${id}">Send full thread</a>`;
+  }
+  return `Send full thread: /t_${id}`;
+}
+
+function hasQuotedThread(chain) {
+  return (chain || []).slice(1).some((n) => n?._thread?.length > 1);
+}
+
+function fitsSingleRichMessage(spec) {
+  const html = renderRich(spec);
+  const mediaCount = collectSpecMedia(spec).length;
+  return (
+    Boolean(html) &&
+    html.length <= RICH_MESSAGE_CHAR_LIMIT &&
+    countRichBlocks(html) <= RICH_MESSAGE_BLOCK_LIMIT &&
+    mediaCount <= RICH_MESSAGE_MEDIA_LIMIT
+  );
+}
+
 function appendNodeSections(sections, node, { tight = false } = {}) {
   const tr = getTranslation(node);
   const text = displayText(node);
@@ -58,14 +84,52 @@ function appendNodeSections(sections, node, { tight = false } = {}) {
   }
 }
 
-function buildQuoteSection(nodes, depth = 1, { label = "", collapsed = null, citeHtml = null } = {}) {
+function buildQuoteSection(
+  nodes,
+  depth = 1,
+  { label = "", collapsed = null, citeHtml = null, includeQuotedThread = true, channel = null, botUsername = "" } = {}
+) {
   const [node, ...rest] = nodes;
   const text = displayText(node);
   const tr = getTranslation(node);
   const media = extractXMediaItems(node);
   const isReply = node._via === "reply";
+  const qThread = !isReply && node?._thread?.length > 1 ? node._thread : null;
   const isExp = collapsed ?? (depth >= 2 || text.length > 420);
-  const cite = citeHtml ?? (isReply ? "Replying to" : rest.length > 0 || depth > 1 ? `Quote L${depth}` : "Quote");
+
+  let details = null;
+  let commandHtml = "";
+  if (qThread) {
+    if (includeQuotedThread) {
+      const restSections = buildUnifiedThreadSections(
+        qThread.slice(1).map((p) => [p]),
+        { useShowMore: false, includeQuotedThread: false, channel, botUsername }
+      );
+      if (restSections.length > 0) {
+        const restSpec = makeMessageSpec({ sections: restSections });
+        details = {
+          summary: "Show more",
+          richBody: renderRich(restSpec),
+          classicBody: renderClassic(restSpec),
+          media: collectSpecMedia(restSpec),
+          open: false,
+        };
+      }
+    } else {
+      commandHtml = quotedThreadLinkHtml(node.id, { channel, botUsername });
+    }
+  }
+
+  const defaultCite = isReply
+    ? "Replying to"
+    : qThread
+      ? rest.length > 0 || depth > 1
+        ? `Quoted Thread L${depth}`
+        : "Quoted Thread"
+      : rest.length > 0 || depth > 1
+        ? `Quote L${depth}`
+        : "Quote";
+
   return {
     type: "quote",
     headerHtml: xHeaderHtml(node, { label: label || (isReply ? "Replying to" : "") }),
@@ -73,32 +137,51 @@ function buildQuoteSection(nodes, depth = 1, { label = "", collapsed = null, cit
     translation: tr?.sourceName || null,
     media,
     article: node.article || null,
-    children: rest.length > 0 ? [buildQuoteSection(rest, depth + 1)] : [],
+    details,
+    commandHtml,
+    children:
+      rest.length > 0
+        ? [buildQuoteSection(rest, depth + 1, { includeQuotedThread, channel, botUsername })]
+        : [],
     collapsed: isExp,
-    citeHtml: cite,
+    citeHtml: citeHtml ?? defaultCite,
   };
 }
 
-function appendTopReplySections(sections, topReplyChains = []) {
+function appendTopReplySections(sections, topReplyChains = [], opts = {}) {
   if (!topReplyChains?.length) return;
   const total = topReplyChains.length;
   topReplyChains.forEach((rc, idx) => {
     const label = `Top Reply [${idx + 1}/${total}]`;
-    sections.push(buildQuoteSection(rc, 1, { label, collapsed: true, citeHtml: label }));
+    sections.push(buildQuoteSection(rc, 1, { label, collapsed: true, citeHtml: label, ...opts }));
   });
 }
 
 function buildPostSpec(
   chain,
-  { label = "", channel = null, replyParams = null, replyMarkup = null, previewUrl = null, parent = null, topReplyChains = [] } = {}
+  {
+    label = "",
+    channel = null,
+    replyParams = null,
+    replyMarkup = null,
+    previewUrl = null,
+    parent = null,
+    topReplyChains = [],
+    includeQuotedThread = true,
+    botUsername = "",
+  } = {}
 ) {
   const head = chain[0];
   const quoteNodes = chain.slice(1).filter(Boolean);
   const sections = [];
   appendNodeSections(sections, head);
-  if (quoteNodes.length > 0) sections.push(buildQuoteSection(quoteNodes, 1));
-  if (parent) sections.push(buildQuoteSection([{ ...parent, _via: "reply" }], 1));
-  appendTopReplySections(sections, topReplyChains);
+  if (quoteNodes.length > 0) {
+    sections.push(buildQuoteSection(quoteNodes, 1, { includeQuotedThread, channel, botUsername }));
+  }
+  if (parent) {
+    sections.push(buildQuoteSection([{ ...parent, _via: "reply" }], 1, { includeQuotedThread, channel, botUsername }));
+  }
+  appendTopReplySections(sections, topReplyChains, { includeQuotedThread, channel, botUsername });
 
   const singleHeadMedia =
     extractXMediaItems(head).length === 1 &&
@@ -140,7 +223,10 @@ function splitFirstParagraph(text, limit) {
   return [clean.slice(0, cut).trim(), clean.slice(cut).trim()];
 }
 
-function buildUnifiedThreadSections(chainsSlice, { useShowMore = true } = {}) {
+function buildUnifiedThreadSections(
+  chainsSlice,
+  { useShowMore = true, includeQuotedThread = true, channel = null, botUsername = "" } = {}
+) {
   const units = [];
   for (const ch of chainsSlice) {
     const post = ch[0];
@@ -183,7 +269,7 @@ function buildUnifiedThreadSections(chainsSlice, { useShowMore = true } = {}) {
       units.push({
         kind: "quote",
         chars: displayText(quoteNodes[0]).length,
-        section: buildQuoteSection(quoteNodes, 1),
+        section: buildQuoteSection(quoteNodes, 1, { includeQuotedThread, channel, botUsername }),
       });
     }
   }
@@ -236,6 +322,7 @@ function buildUnifiedThreadSections(chainsSlice, { useShowMore = true } = {}) {
       summary: "Show more",
       richBody: renderRich(hiddenSpec),
       classicBody: renderClassic(hiddenSpec),
+      media: collectSpecMedia(hiddenSpec),
       open: false,
     });
   }
@@ -244,11 +331,20 @@ function buildUnifiedThreadSections(chainsSlice, { useShowMore = true } = {}) {
 
 function buildThreadSpec(
   chainsSlice,
-  { label = "Thread", channel = null, replyParams = null, replyMarkup = null, topReplyChains = [], useShowMore = true } = {}
+  {
+    label = "Thread",
+    channel = null,
+    replyParams = null,
+    replyMarkup = null,
+    topReplyChains = [],
+    useShowMore = true,
+    includeQuotedThread = true,
+    botUsername = "",
+  } = {}
 ) {
   const first = chainsSlice[0][0];
-  const sections = buildUnifiedThreadSections(chainsSlice, { useShowMore });
-  appendTopReplySections(sections, topReplyChains);
+  const sections = buildUnifiedThreadSections(chainsSlice, { useShowMore, includeQuotedThread, channel, botUsername });
+  appendTopReplySections(sections, topReplyChains, { includeQuotedThread, channel, botUsername });
   return makeMessageSpec({
     header: { html: xHeaderHtml(first, { label }) },
     sections,
@@ -299,21 +395,28 @@ async function presentArticle(env, dest, replyParams, resolved, { label = "", ch
 
 async function presentThread(env, dest, replyParams, resolved, { labelPrefix = "", channel = null, replyMarkup = null } = {}) {
   const { thread, chains, target } = resolved;
-  const allNodes = chains.flat().filter(Boolean);
-  const mediaCount = allNodes.reduce((n, p) => n + extractXMediaItems(p).length, 0);
   const threadLabel = `${labelPrefix ? `${labelPrefix} ` : ""}Thread`;
-
-  const fullSpec = buildThreadSpec(chains, {
+  const botUsername = env?.BOT_USERNAME || "";
+  const opts = {
     label: threadLabel,
     channel,
     replyParams,
     replyMarkup,
     topReplyChains: resolved.topReplyChains || [],
     useShowMore: true,
-  });
-  const html = renderRich(fullSpec);
-  if (html.length <= RICH_MESSAGE_CHAR_LIMIT && countRichBlocks(html) <= RICH_MESSAGE_BLOCK_LIMIT && mediaCount <= RICH_MESSAGE_MEDIA_LIMIT) {
+    botUsername,
+  };
+
+  const fullSpec = buildThreadSpec(chains, { ...opts, includeQuotedThread: true });
+  if (fitsSingleRichMessage(fullSpec)) {
     return sendMessageSpec(env, dest, fullSpec);
+  }
+
+  if (chains.some((ch) => hasQuotedThread(ch))) {
+    const compactSpec = buildThreadSpec(chains, { ...opts, includeQuotedThread: false });
+    if (fitsSingleRichMessage(compactSpec)) {
+      return sendMessageSpec(env, dest, compactSpec);
+    }
   }
 
   const telegraphUrl = await createThreadTelegraphPage(env, thread, chains, { target });
@@ -340,8 +443,9 @@ async function presentThread(env, dest, replyParams, resolved, { labelPrefix = "
   let cur = [];
   for (const chain of chains) {
     const cand = [...cur, chain];
-    const testHtml = renderRich(buildThreadSpec(cand, { useShowMore: false }));
-    const candMedia = cand.flat().reduce((n, p) => n + extractXMediaItems(p).length, 0);
+    const testSpec = buildThreadSpec(cand, { useShowMore: false, includeQuotedThread: false, botUsername });
+    const testHtml = renderRich(testSpec);
+    const candMedia = collectSpecMedia(testSpec).length;
     if (cur.length > 0 && (testHtml.length > RICH_MESSAGE_CHAR_LIMIT - 500 || countRichBlocks(testHtml) > RICH_MESSAGE_BLOCK_LIMIT - 20 || candMedia > RICH_MESSAGE_MEDIA_LIMIT)) {
       chunks.push(cur);
       cur = [chain];
@@ -361,6 +465,8 @@ async function presentThread(env, dest, replyParams, resolved, { labelPrefix = "
         replyParams: i === 0 ? replyParams : null,
         replyMarkup: i === chunks.length - 1 ? replyMarkup : null,
         useShowMore: false,
+        includeQuotedThread: false,
+        botUsername,
       })
     );
     if (!firstId && id) firstId = id;
@@ -384,7 +490,8 @@ export async function presentX(env, dest, replyParams, resolved, { label = "", l
 
   const chain = [...(resolved.chain || [resolved.post])];
   const postLabel = label || (resolved.isReply ? `${labelPrefix ? `${labelPrefix} ` : ""}Reply` : labelPrefix ? `${labelPrefix} Account` : "");
-  const spec = buildPostSpec(chain, {
+  const botUsername = env?.BOT_USERNAME || "";
+  const postOpts = {
     label: postLabel,
     channel,
     replyParams,
@@ -392,7 +499,14 @@ export async function presentX(env, dest, replyParams, resolved, { label = "", l
     previewUrl: resolved.externalLink || null,
     parent: resolved.parent || null,
     topReplyChains: resolved.topReplyChains || [],
-  });
+    botUsername,
+  };
+
+  let spec = buildPostSpec(chain, { ...postOpts, includeQuotedThread: true });
+  if ((hasQuotedThread(chain) || resolved.topReplyChains?.some(hasQuotedThread)) && !fitsSingleRichMessage(spec)) {
+    spec = buildPostSpec(chain, { ...postOpts, includeQuotedThread: false });
+  }
+
   const sentId = await sendMessageSpec(env, dest, spec);
   if (!sentId && userMessageId) {
     await sendMessageSpec(env, dest, noticeSpec("X", "the post was fetched but Telegram rejected every way of sending it.", { replyTo: userMessageId }));

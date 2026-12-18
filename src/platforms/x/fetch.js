@@ -45,9 +45,9 @@ export function repliedToId(post) {
   return id ? String(id) : null;
 }
 
-export async function fetchThread(tweetId) {
+export async function fetchThread(tweetId, { attempts = 2 } = {}) {
   let data = null;
-  for (let attempt = 0; attempt < 2 && !(data?.thread || data?.status || data?.tweet); attempt++) {
+  for (let attempt = 0; attempt < attempts && !(data?.thread || data?.status || data?.tweet); attempt++) {
     data = await fetchJson(`https://api.fxtwitter.com/2/thread/${tweetId}`);
   }
   const list = data?.thread || data?.statuses || data?.tweets || null;
@@ -169,9 +169,15 @@ export async function resolveQuoteChain(rootTweet) {
     const nextId = String(nextNode.id || "");
     if (nextId && seen.has(nextId)) break;
 
-    if (nextId && ((!nextNode.text && !nextNode.media && !nextNode.article) || !nextNode.quote)) {
-      const hydrated = await fetchStatus(nextId);
-      if (hydrated) nextNode = hydrated;
+    if (nextId) {
+      const qThread = await fetchThread(nextId, { attempts: 1 }).catch(() => []);
+      if (qThread.length > 1) {
+        const head = qThread[0];
+        nextNode = { ...head, ...(!head?.quote && nextNode?.quote ? { quote: nextNode.quote } : {}), _thread: qThread };
+      } else if ((!nextNode.text && !nextNode.media && !nextNode.article) || !nextNode.quote) {
+        const hydrated = qThread[0] || (await fetchStatus(nextId));
+        if (hydrated) nextNode = hydrated;
+      }
     }
     if (nextNode?.article) {
       nextNode = { ...nextNode, article: await fetchFullArticle(nextNode.article, nextNode) };

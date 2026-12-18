@@ -82,9 +82,14 @@ function buildThreadNodes(chains, xUrl) {
     for (const quoted of chain.slice(1).filter(Boolean)) {
       const qAuthor = quoted?.author?.name || quoted?.author?.screen_name || "Unknown";
       const qHandle = quoted?.author?.screen_name ? ` (@${quoted.author.screen_name})` : "";
-      nodes.push({ tag: "blockquote", children: [`${qAuthor}${qHandle}: ${displayText(quoted)}`] });
-      for (const m of extractXMediaItems(quoted)) {
-        if (m.type === "photo") nodes.push({ tag: "figure", children: [{ tag: "img", attrs: { src: m.url } }] });
+      const qPosts = quoted._thread?.length > 1 ? quoted._thread : [quoted];
+      const qText = qPosts.map((qp) => displayText(qp)).filter(Boolean).join("\n\n");
+      nodes.push({ tag: "blockquote", children: [`${qAuthor}${qHandle}: ${qText}`] });
+      for (const qp of qPosts) {
+        for (const m of extractXMediaItems(qp)) {
+          if (m.type === "photo") nodes.push({ tag: "figure", children: [{ tag: "img", attrs: { src: m.url } }] });
+          else nodes.push({ tag: "figure", children: [{ tag: "video", attrs: { src: m.linkUrl || m.url } }] });
+        }
       }
     }
   });

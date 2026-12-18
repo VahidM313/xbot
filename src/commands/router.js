@@ -19,7 +19,7 @@ import {
   handleDateCommand,
   handleTimeCommand,
 } from "./handlers/datetime.js";
-import { handleImgCommand, handleTopCommand, handleUpCommand } from "./handlers/links.js";
+import { handleImgCommand, handleThreadLookupCommand, handleTopCommand, handleUpCommand } from "./handlers/links.js";
 import { handleListCommand } from "./handlers/list.js";
 import { handlePriceCmd } from "./handlers/price.js";
 
@@ -28,6 +28,7 @@ const HANDLERS = {
   up: handleUpCommand,
   top: handleTopCommand,
   img: handleImgCommand,
+  t: handleThreadLookupCommand,
   del: handleDelCommand,
   list: handleListCommand,
   cfg: handleCfgCommand,
@@ -62,6 +63,10 @@ export function parseCommand(text, botUsername = "") {
   if (targetBot && botUsername && targetBot !== String(botUsername).toLowerCase()) {
     return null;
   }
+  const deepThread = cmdName === "start" ? String(parts[1] || "").match(/^t_(\d+)$/i) : null;
+  if (deepThread) return { name: "t", args: [deepThread[1]] };
+  const inlineThread = cmdName.match(/^t_(\d+)$/i);
+  if (inlineThread) return { name: "t", args: [inlineThread[1]] };
   if (!COMMAND_NAMES.has(cmdName)) return null;
   return { name: cmdName, args: parts.slice(1) };
 }

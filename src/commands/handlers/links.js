@@ -1,3 +1,4 @@
+import { parseXTarget } from "../../platforms/x/target.js";
 import { extractTargets, processImgTargets, processTargets } from "../../platforms/target-router.js";
 
 function targetsFromCommandOrReply(message, args) {
@@ -32,4 +33,11 @@ export async function handleTopCommand(ctx) {
 export async function handleImgCommand(ctx) {
   const targets = targetsFromCommandOrReply(ctx.message, ctx.args);
   return processImgTargets(ctx.env, ctx.dest, targets, ctx.args, { replyTo: ctx.replyTo });
+}
+
+export async function handleThreadLookupCommand(ctx) {
+  const id = String(ctx.args?.[0] || "").trim();
+  const target = /^\d+$/.test(id) ? parseXTarget(`https://x.com/i/status/${id}`) : null;
+  if (!target) return null;
+  return processTargets(ctx.env, ctx.dest, [target], { replyTo: ctx.replyTo });
 }

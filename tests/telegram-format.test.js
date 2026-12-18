@@ -4,6 +4,10 @@ import { deliverTrackedPost, runLatestFromChannelList } from "../src/features/tr
 import { makeMessageSpec, noticeSpec } from "../src/platforms/telegram/message.js";
 import { mustUseClassic, renderClassic, renderRich, sendMessageSpec } from "../src/platforms/telegram/render.js";
 import { presentInstagram } from "../src/platforms/telegram/presenters/instagram.js";
+import { parseCommand } from "../src/commands/router.js";
+import { parseXTarget } from "../src/platforms/x/target.js";
+import { resolveX } from "../src/platforms/x/service.js";
+import { processTelegramUpdate } from "../src/platforms/telegram/webhook.js";
 import { presentReddit } from "../src/platforms/telegram/presenters/reddit.js";
 import { presentX } from "../src/platforms/telegram/presenters/x.js";
 
@@ -449,5 +453,160 @@ describe("telegram unified MessageSpec format", () => {
     const spec = noticeSpec("X", "nothing fetched");
     expect(renderRich(spec)).toContain("<b>Could not fetch X</b>");
     expect(renderClassic(spec)).toContain("<i>nothing fetched</i>");
+  });
+
+  test("quoted thread collapses tweet 2+ inside Show more when fitting, falls back to /t_<id> on overflow, expands in Telegraph, and resolves /t_<id>", async () => {
+    // 1. Fits inside single Rich message -> tweet 1 visible, tweets 2..3 collapsed in <details>Show more</details> inside <blockquote>
+    const fitCalls = captureTelegram();
+    const qAuthor = { name: "QAuthor", screen_name: "qa" };
+    const qThread = [
+      { id: "7001", text: "Quoted tweet 1", author: qAuthor },
+      { id: "7002", text: "Quoted tweet 2", author: qAuthor },
+      { id: "7003", text: "Quoted tweet 3", author: qAuthor },
+    ];
+    await presentX(
+      { BOT_TOKEN: "1:t" },
+      100,
+      { message_id: 30 },
+      {
+        platform: "x",
+        kind: "post",
+        post: { id: "8000", text: "Check this thread", author: { name: "Main", screen_name: "main" } },
+        chain: [
+          { id: "8000", text: "Check this thread", author: { name: "Main", screen_name: "main" } },
+          { ...qThread[0], _thread: qThread },
+        ],
+        target: { xUrl: "https://x.com/main/status/8000" },
+      }
+    );
+    expect(fitCalls[0].method).toBe("sendRichMessage");
+    const fitHtml = fitCalls[0].body.rich_message.html;
+    expect(fitHtml).toContain("Quoted tweet 1");
+    expect(fitHtml).toContain("<details><summary>Show more</summary>\n<p>Quoted tweet 2</p>\n<p> </p>\n<p>Quoted tweet 3</p>\n</details>");
+    expect(fitHtml).toContain("<cite>Quoted Thread</cite>");
+    expect(fitHtml).not.toContain("/t_7001");
+
+    // 2. Quoted thread pushes message past 30k limit -> tweet 1 + /t_<id> command link (no Telegraph / no split)
+    const overflowCalls = captureTelegram();
+    const hugeQThread = [
+      { id: "7001", text: "Quoted head", author: qAuthor },
+      ...Array.from({ length: 12 }, (_, i) => ({ id: String(7002 + i), text: `Part ${i + 2}: ` + "z".repeat(2800), author: qAuthor })),
+    ];
+    await presentX(
+      { BOT_TOKEN: "1:t", BOT_USERNAME: "myxbot" },
+      100,
+      { message_id: 31 },
+      {
+        platform: "x",
+        kind: "post",
+        post: { id: "8001", text: "Main commentary", author: { name: "Main", screen_name: "main" } },
+        chain: [
+          { id: "8001", text: "Main commentary", author: { name: "Main", screen_name: "main" } },
+          { ...hugeQThread[0], _thread: hugeQThread },
+        ],
+        target: { xUrl: "https://x.com/main/status/8001" },
+      }
+    );
+    expect(overflowCalls[0].method).toBe("sendRichMessage");
+    const overHtml = overflowCalls[0].body.rich_message.html;
+    expect(overHtml).toContain("Quoted head");
+    expect(overHtml).not.toContain("Part 2:");
+    expect(overHtml).toContain("Send full thread: /t_7001");
+
+    // Channel posts use t.me start deep link instead of /t_ command
+    const chCalls = captureTelegram();
+    await presentX(
+      { BOT_TOKEN: "1:t", BOT_USERNAME: "myxbot" },
+      "@mychan",
+      null,
+      {
+        platform: "x",
+        kind: "post",
+        post: { id: "8001", text: "Main commentary", author: { name: "Main", screen_name: "main" } },
+        chain: [
+          { id: "8001", text: "Main commentary", author: { name: "Main", screen_name: "main" } },
+          { ...hugeQThread[0], _thread: hugeQThread },
+        ],
+        target: { xUrl: "https://x.com/main/status/8001" },
+      },
+      { channel: { signature: "@mychan", stats: true } }
+    );
+    expect(chCalls[0].body.rich_message.html).toContain('href="https://t.me/myxbot?start=t_7001"');
+
+    // 3. Oversized main thread going to Telegraph includes the full quoted thread in Telegraph content
+    const tgCalls = [];
+    let telegraphPayload = null;
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("api.telegra.ph/createPage")) {
+        telegraphPayload = JSON.parse(init.body);
+        return new Response(JSON.stringify({ ok: true, result: { url: "https://telegra.ph/Full-Thread-01" } }));
+      }
+      if (u.includes("api.telegram.org")) {
+        tgCalls.push({ method: u.split("/").pop(), body: JSON.parse(init.body) });
+        return new Response(JSON.stringify({ ok: true, result: { message_id: tgCalls.length } }));
+      }
+      return new Response("{}", { status: 404 });
+    };
+    const bigMainThread = Array.from({ length: 12 }, (_, i) => ({
+      id: String(9000 + i),
+      text: `Main ${i + 1}: ` + "m".repeat(2800),
+      author: { name: "Main", screen_name: "main" },
+    }));
+    await presentX(
+      { BOT_TOKEN: "1:t", TELEGRAPH_TOKEN: "t-tok" },
+      100,
+      { message_id: 32 },
+      {
+        platform: "x",
+        kind: "thread",
+        thread: bigMainThread,
+        chains: bigMainThread.map((p, idx) => (idx === 0 ? [p, { ...qThread[0], _thread: qThread }] : [p])),
+        target: { xUrl: "https://x.com/main/status/9000" },
+      }
+    );
+    expect(tgCalls[0].method).toBe("sendMessage");
+    const serialized = JSON.stringify(telegraphPayload.content);
+    expect(serialized).toContain("Quoted tweet 1");
+    expect(serialized).toContain("Quoted tweet 2");
+    expect(serialized).toContain("Quoted tweet 3");
+
+    // 4. parseCommand + webhook handle /t_<id> and /start t_<id> and resolveX attaches _thread on quoted threads
+    expect(parseCommand("/t_7001")).toEqual({ name: "t", args: ["7001"] });
+    expect(parseCommand("/start t_7001")).toEqual({ name: "t", args: ["7001"] });
+
+    const cmdCalls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("/2/thread/7001")) {
+        return new Response(JSON.stringify({ thread: qThread.map((p, i) => ({ ...p, replying_to_status: i ? qThread[i - 1].id : null })) }));
+      }
+      if (u.includes("api.telegram.org")) {
+        cmdCalls.push({ method: u.split("/").pop(), body: JSON.parse(init.body) });
+        return new Response(JSON.stringify({ ok: true, result: { message_id: cmdCalls.length } }));
+      }
+      return new Response("{}", { status: 404 });
+    };
+    await processTelegramUpdate(
+      { BOT_TOKEN: "1:t" },
+      { update_id: 501, message: { message_id: 40, chat: { id: 100, type: "private" }, from: { id: 5 }, text: "/t_7001" } }
+    );
+    expect(cmdCalls[0].method).toBe("sendRichMessage");
+    expect(cmdCalls[0].body.rich_message.html).toContain("Quoted tweet 1");
+    expect(cmdCalls[0].body.rich_message.html).toContain("Quoted tweet 3");
+
+    // resolveX attaches _thread when quoted post is a thread
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("/2/thread/8888")) {
+        return new Response(JSON.stringify({ thread: [{ id: "8888", text: "Root", author: { screen_name: "m" }, quote: { id: "7001" } }] }));
+      }
+      if (u.includes("/2/thread/7001")) {
+        return new Response(JSON.stringify({ thread: qThread.map((p, i) => ({ ...p, replying_to_status: i ? qThread[i - 1].id : null })) }));
+      }
+      return new Response("{}", { status: 404 });
+    };
+    const resolved = await resolveX(parseXTarget("https://x.com/m/status/8888"));
+    expect(resolved.chain[1]._thread?.map((p) => p.id)).toEqual(["7001", "7002", "7003"]);
   });
 });

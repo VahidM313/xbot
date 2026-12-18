@@ -10,7 +10,7 @@ import { logError } from "../../util.js";
 import { extractTargets, processTargets } from "../target-router.js";
 import { messageDestination, recordSentMessages } from "./client.js";
 
-const LINK_COMMANDS = new Set(["up", "top", "img"]);
+const LINK_COMMANDS = new Set(["up", "top", "img", "t"]);
 
 function timingSafeEqualString(a, b) {
   const enc = new TextEncoder();

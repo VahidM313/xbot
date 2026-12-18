@@ -29,6 +29,10 @@ async function withQuote(post) {
   return full ? { ...post, quote: full } : post;
 }
 
+function expandChainNodes(chains) {
+  return chains.flat().flatMap((n) => (n?._thread?.length > 1 ? [n, ...n._thread.slice(1)] : [n])).filter(Boolean);
+}
+
 export async function resolveXLocal(target, { withParent = false, topReplies = 0 } = {}) {
   if (target.kind === "article") {
     const stub = { id: target.id, author: { screen_name: target.username } };
@@ -53,7 +57,7 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
     const fullReplyChains = replyChains.map((c, i) => [replyList[i], ...c.slice(1)]);
 
     const fullChains = chains.map((c, i) => [thread[i], ...c.slice(1)]);
-    const all = [...fullChains.flat(), ...fullReplyChains.flat()].filter(Boolean);
+    const all = [...expandChainNodes(fullChains), ...expandChainNodes(fullReplyChains)];
     await Promise.all([attachTranslations(all), ...all.map((n) => markSilentVideos(n))]);
     return { platform: "x", kind: "thread", thread, chains: fullChains, topReplyChains: fullReplyChains, target };
   }
@@ -77,7 +81,7 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
   const replyChains = await Promise.all(replyList.map((r) => (r?.quote ? resolveQuoteChain(r).catch(() => [r]) : [r])));
   const fullReplyChains = replyChains.map((c, i) => [replyList[i], ...c.slice(1)]);
 
-  const allNodes = [...chain, ...(parent ? [parent] : []), ...fullReplyChains.flat()].filter(Boolean);
+  const allNodes = [...expandChainNodes([chain]), ...(parent ? [parent] : []), ...expandChainNodes(fullReplyChains)];
   await Promise.all([attachTranslations(allNodes), ...allNodes.map((n) => markSilentVideos(n))]);
 
   return {

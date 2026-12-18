@@ -146,9 +146,13 @@ function renderQuoteRich(s) {
     const artBody = textToRichParagraphs(s.article.preview_text || s.article.text || "");
     parts.push(`<details open><summary>Article: ${escapeHtml(s.article.title || "Article")}</summary>\n${artBody}\n</details>`);
   }
+  if (s.details?.richBody) {
+    parts.push(`<details${s.details.open ? " open" : ""}><summary>${escapeHtml(s.details.summary || "Show more")}</summary>\n${s.details.richBody}\n</details>`);
+  }
   for (const child of s.children || []) {
     if (child) parts.push(renderQuoteRich(child));
   }
+  if (s.commandHtml) parts.push(`<p>${s.commandHtml}</p>`);
   if (s.citeHtml) parts.push(`<cite>${s.citeHtml}</cite>`);
   return `<blockquote${isExp ? " expandable" : ""}>\n${parts.join("\n")}\n</blockquote>`;
 }
@@ -157,19 +161,20 @@ function flattenQuoteClassic(s, depth = 0) {
   const tr = s.translation ? `<i>Translated from ${escapeHtml(s.translation)}:</i>` : "";
   const body = escapeHtml(String(s.text || "").trim());
   const head = s.headerHtml ? `${depth > 0 ? "── " : ""}${s.headerHtml}` : "";
-  const own = [head, [tr, body].filter(Boolean).join("\n")].filter(Boolean).join("\n\n");
+  const cmd = s.commandHtml ? s.commandHtml : "";
+  const own = [head, [tr, body].filter(Boolean).join("\n"), s.details?.classicBody || "", cmd].filter(Boolean).join("\n\n");
   const kids = (s.children || []).filter(Boolean).map((c) => flattenQuoteClassic(c, depth + 1));
   return [own, ...kids].filter(Boolean).join("\n\n");
 }
 
 function collectQuoteMedia(s) {
   if (!s) return [];
-  return [...(s.media || []), ...(s.children || []).flatMap(collectQuoteMedia)];
+  return [...(s.media || []), ...(s.details?.media || []), ...(s.children || []).flatMap(collectQuoteMedia)];
 }
 
 function quoteHasRichContent(s) {
   if (!s) return false;
-  return Boolean(s.collapsed || s.media?.length || s.article || s.children?.length || s.citeHtml);
+  return Boolean(s.collapsed || s.media?.length || s.article || s.details || s.commandHtml || s.children?.length || s.citeHtml);
 }
 
 function renderHeaderHtml(header) {
@@ -348,8 +353,10 @@ export function renderClassic(spec) {
   return blocks.filter(Boolean).join("\n\n");
 }
 
-function collectSpecMedia(spec) {
-  return (spec?.sections || []).flatMap((s) => (s.type === "media" ? s.items || [] : s.type === "quote" ? collectQuoteMedia(s) : []));
+export function collectSpecMedia(spec) {
+  return (spec?.sections || []).flatMap((s) =>
+    s.type === "media" ? s.items || [] : s.type === "details" ? s.media || [] : s.type === "quote" ? collectQuoteMedia(s) : []
+  );
 }
 
 export function mustUseClassic(spec) {
