@@ -195,6 +195,7 @@ function buildPostSpec(
     sections,
     footer: footerOf(channel, head),
     options: {
+      tightHeader: true,
       ...(replyParams ? { replyParams } : {}),
       ...(replyMarkup ? { replyMarkup } : {}),
       ...(previewUrl && quoteNodes.length === 0 && !parent && topReplyChains.length === 0 ? { previewUrl } : {}),
@@ -350,6 +351,7 @@ function buildThreadSpec(
     sections,
     footer: footerOf(channel, first),
     options: {
+      tightHeader: true,
       ...(replyParams ? { replyParams } : {}),
       ...(replyMarkup ? { replyMarkup } : {}),
     },
@@ -386,6 +388,7 @@ async function presentArticle(env, dest, replyParams, resolved, { label = "", ch
     sections,
     footer: footerOf(channel, metaNode),
     options: {
+      tightHeader: true,
       ...(replyParams ? { replyParams } : {}),
       replyMarkup: mergeInstantViewButton(telegraphUrl, replyMarkup, "📖 Read Full Article (Instant View)"),
     },
@@ -433,7 +436,7 @@ async function presentThread(env, dest, replyParams, resolved, { labelPrefix = "
         },
       ],
       footer: footerOf(channel, thread[0]),
-      options: { ...(replyParams ? { replyParams } : {}), ...(replyMarkup ? { replyMarkup } : {}), previewUrl: telegraphUrl, preferClassic: true },
+      options: { tightHeader: true, ...(replyParams ? { replyParams } : {}), ...(replyMarkup ? { replyMarkup } : {}), previewUrl: telegraphUrl, preferClassic: true },
     });
     return sendMessageSpec(env, dest, spec);
   }
