@@ -10,7 +10,7 @@ import {
   setMode,
 } from "../../data/follow-service.js";
 import { trackRepo } from "../../data/repos.js";
-import { deliverTrackedPost, resolveChannelSignature, runLatestFromChannelList, runTrackingCycle, seedFollowTracking } from "../../features/tracking.js";
+import { deliverTrackedPost, fetchLatestCandidates, resolveChannelSignature, runLatestFromChannelList, runTrackingCycle, seedFollowTracking, seedFollowTrackingBatch } from "../../features/tracking.js";
 import { tableSpec } from "../../platforms/telegram/message.js";
 import { sendMessageSpec } from "../../platforms/telegram/render.js";
 import { parseXTarget } from "../../platforms/x/target.js";
@@ -134,9 +134,8 @@ export async function handleChCommand(ctx) {
       track.lists[rawName] = list;
       await trackRepo.saveTrackConfig(env, track);
       const added = Object.keys(list.users || {}).filter((h) => !prevHandles.has(h));
-      for (const chDest of list.channels || []) {
-        await seedFollowTracking(env, `list:${rawName}:${chDest}`, added).catch(() => {});
-      }
+      const prefixes = (list.channels || []).map((chDest) => `list:${rawName}:${chDest}`);
+      await seedFollowTrackingBatch(env, prefixes, added).catch(() => {});
     }
     return ctx.reply(res.lines.length ? res.lines : ["Usage: <code>/ch &lt;name&gt; add [filters] @user</code>"]);
   }
@@ -200,9 +199,10 @@ export async function handleChCommand(ctx) {
       return ctx.reply(`Posted X link to ${sent} channel(s).`);
     }
     const count = /^\d+$/.test(args[2] || "") ? Number(args[2]) : 1;
+    const preloaded = await fetchLatestCandidates(env, rawName, { count });
     let totalSent = 0;
     for (const chDest of list.channels) {
-      const r = await runLatestFromChannelList(env, rawName, chDest, { count });
+      const r = await runLatestFromChannelList(env, rawName, chDest, { count, preloaded });
       totalSent += r.sent;
     }
     return ctx.reply(`Posted ${totalSent} latest item(s).`);

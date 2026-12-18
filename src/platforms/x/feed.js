@@ -19,6 +19,15 @@ export function clearUserIdCache() {
   userIdCache.clear();
 }
 
+export function seedUserIds(map) {
+  if (!map || typeof map !== "object") return;
+  for (const [h, id] of Object.entries(map)) rememberUserId(h, id);
+}
+
+export function exportUserIds() {
+  return Object.fromEntries(userIdCache.entries());
+}
+
 export function isReplyToOther(post) {
   const to = post?.replying_to?.screen_name;
   return Boolean(repliedToId(post)) && Boolean(to) && to.toLowerCase() !== String(post?.author?.screen_name || "").toLowerCase();
@@ -84,21 +93,27 @@ export async function fetchOwnPosts(handle, withReplies = false) {
 
   const handlePath = encodeURIComponent(h);
   let uid = userIdCache.get(h) || null;
-  if (!uid) {
-    const user = await fetchXUser(h);
-    if (user?.id) uid = String(user.id);
+  let usedPath = uid ? `id:${uid}` : handlePath;
+  let data = await fetchFxProfileFeed(usedPath, true);
+
+  if (!data && uid) {
+    data = await fetchFxProfileFeed(handlePath, true);
+    if (data) usedPath = handlePath;
   }
 
-  let usedPath = uid ? `id:${uid}` : null;
-  let data = usedPath ? await fetchFxProfileFeed(usedPath, true) : null;
-
-  if (!data) {
-    data = await fetchFxProfileFeed(handlePath, true);
-    if (data) {
-      usedPath = handlePath;
-      const authorId = data.results.find((s) => String(s?.author?.screen_name || "").toLowerCase() === h && s.author?.id)?.author?.id;
-      if (authorId) rememberUserId(h, authorId);
-    } else if (!withReplies) {
+  if (data) {
+    const authorId = data.results.find((s) => String(s?.author?.screen_name || "").toLowerCase() === h && s.author?.id)?.author?.id;
+    if (authorId) rememberUserId(h, authorId);
+  } else {
+    if (!uid) {
+      const user = await fetchXUser(h);
+      if (user?.id) {
+        uid = String(user.id);
+        usedPath = `id:${uid}`;
+        data = await fetchFxProfileFeed(usedPath, true);
+      }
+    }
+    if (!data && !withReplies) {
       const fallbackPath = uid ? `id:${uid}` : handlePath;
       data = await fetchFxProfileFeed(fallbackPath, false);
       if (data) usedPath = fallbackPath;

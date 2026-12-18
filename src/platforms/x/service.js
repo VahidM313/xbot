@@ -67,9 +67,15 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
     const fullReplyChains = replyChains.map((c, i) => [replyList[i], ...c.slice(1, 2)]);
 
     const fullChains = chains.map((c, i) => [thread[i], ...c.slice(1)]);
-    const allTrans = [...expandChainNodes(fullChains), ...expandChainNodes(fullReplyChains)];
-    const silentTargets = [...fullChains.flat(), ...fullReplyChains.flat()].filter(Boolean);
-    await Promise.all([attachTranslations(allTrans), ...silentTargets.map((n) => markSilentVideos(n))]);
+    const seenInitial = new Set(rawThread);
+    const allTrans = [...expandChainNodes(fullChains), ...expandChainNodes(fullReplyChains)].filter((n) => !seenInitial.has(n));
+    const silentTargets = [...fullChains.flat(), ...fullReplyChains.flat()].filter((n) => n && !seenInitial.has(n));
+    if (allTrans.length || silentTargets.length) {
+      await Promise.all([
+        allTrans.length ? attachTranslations(allTrans) : null,
+        ...silentTargets.map((n) => markSilentVideos(n)),
+      ]);
+    }
     return { platform: "x", kind: "thread", thread, chains: fullChains, topReplyChains: fullReplyChains, target };
   }
 
@@ -104,9 +110,14 @@ export async function resolveXLocal(target, { withParent = false, topReplies = 0
   const fullReplyChains = replyChains.map((c, i) => [replyList[i], ...c.slice(1, 2)]);
 
   const parentNodes = parentChain || [];
-  const allTrans = [...expandChainNodes([chain]), ...parentNodes, ...expandChainNodes(fullReplyChains)];
-  const silentTargets = [...chain, ...parentNodes, ...fullReplyChains.flat()].filter(Boolean);
-  await Promise.all([attachTranslations(allTrans), ...silentTargets.map((n) => markSilentVideos(n))]);
+  const allTrans = [...expandChainNodes([chain]), ...parentNodes, ...expandChainNodes(fullReplyChains)].filter((n) => n !== post);
+  const silentTargets = [...chain, ...parentNodes, ...fullReplyChains.flat()].filter((n) => n && n !== post);
+  if (allTrans.length || silentTargets.length) {
+    await Promise.all([
+      allTrans.length ? attachTranslations(allTrans) : null,
+      ...silentTargets.map((n) => markSilentVideos(n)),
+    ]);
+  }
 
   return {
     platform: "x",

@@ -1,5 +1,18 @@
 import { IG_GROUP_KEY_PREFIX, TELEGRAPH_TOKEN_KV_KEY } from "../config.js";
-import { kvDelete, kvGet, kvGetJson, kvPut, kvPutJson, stateDelete, stateGetJson, statePutJson } from "./store.js";
+import {
+  kvDelete,
+  kvGet,
+  kvGetJson,
+  kvMapLoad,
+  kvMapSaveDelta,
+  kvPut,
+  kvPutJson,
+  priceHistLoad,
+  priceHistSaveDelta,
+  stateDelete,
+  stateGetJson,
+  statePutJson,
+} from "./store.js";
 import { normalizeTrackConfig } from "./follow-service.js";
 
 const GUARD_KEY = "cfg:guard";
@@ -50,10 +63,12 @@ function normalizeRmState(raw) {
   return { ids: [], last: [] };
 }
 
+const RM_CACHE_TTL_MS = 5 * 60 * 1000;
+
 function cacheRmState(env, key, state) {
   const cache = rmCacheFor(env);
   cache.delete(key);
-  cache.set(key, state);
+  cache.set(key, { state, until: Date.now() + RM_CACHE_TTL_MS });
   if (cache.size > 1000) cache.delete(cache.keys().next().value);
 }
 
@@ -120,6 +135,23 @@ export const chatRepo = {
     };
   },
 
+  async getChatPricePrefs(env, chatId) {
+    const empty = { default: null, cats: {}, items: {} };
+    if (!env?.GROUP_SETTINGS || !chatId) return { lang: null, priceSources: empty };
+    const cfg = await kvGetJson(env, `${CHAT_CFG_PREFIX}${String(chatId)}`);
+    const raw = cfg?.priceSrc;
+    const priceSources = !raw
+      ? empty
+      : typeof raw === "string"
+        ? { default: raw, cats: {}, items: {} }
+        : {
+            default: raw.default || null,
+            cats: raw.cats && typeof raw.cats === "object" ? { ...raw.cats } : {},
+            items: raw.items && typeof raw.items === "object" ? { ...raw.items } : {},
+          };
+    return { lang: cfg?.lang || null, priceSources };
+  },
+
   async setPlatformFlag(env, chatId, platform, enabled, actor = null) {
     if (!env?.GROUP_SETTINGS || !chatId) return false;
     const p = platform === "instagram" ? "ig" : platform;
@@ -127,8 +159,10 @@ export const chatRepo = {
     if (!["x", "ig", "reddit"].includes(p)) return false;
     const id = String(chatId);
     const current = (await kvGetJson(env, `${CHAT_CFG_PREFIX}${id}`)) || {};
-    const flags = await chatRepo.getPlatformFlags(env, id);
-    if (flags[p] === Boolean(enabled)) return true;
+    const curFlag = p === "ig" && current.ig === undefined
+      ? parseLegacyIgFlag(await kvGet(env, `${IG_GROUP_KEY_PREFIX}${id}`))
+      : current[p] !== false;
+    if (curFlag === Boolean(enabled)) return true;
     const next = {
       ...current,
       [p]: Boolean(enabled),
@@ -191,7 +225,16 @@ export const chatRepo = {
     if (!env?.GROUP_SETTINGS || !chatId) return false;
     const id = String(chatId);
     const current = (await kvGetJson(env, `${CHAT_CFG_PREFIX}${id}`)) || {};
-    const prev = await chatRepo.getPriceSources(env, id);
+    const raw = current.priceSrc;
+    const prev = !raw
+      ? { default: null, cats: {}, items: {} }
+      : typeof raw === "string"
+        ? { default: raw, cats: {}, items: {} }
+        : {
+            default: raw.default || null,
+            cats: raw.cats && typeof raw.cats === "object" ? { ...raw.cats } : {},
+            items: raw.items && typeof raw.items === "object" ? { ...raw.items } : {},
+          };
     const next = { default: prev.default, cats: { ...prev.cats }, items: { ...prev.items } };
     if (scope === "cat" && key) {
       if (src) next.cats[key] = src;
@@ -252,7 +295,8 @@ export const chatRepo = {
   async getRmState(env, chatId) {
     const key = String(chatId);
     const cache = rmCacheFor(env);
-    if (cache.has(key)) return cache.get(key);
+    const hit = cache.get(key);
+    if (hit && hit.until > Date.now()) return hit.state;
     const raw = await stateGetJson(env, `${RM_KEY_PREFIX}${key}`).catch(() => null);
     const state = normalizeRmState(raw);
     cacheRmState(env, key, state);
@@ -305,27 +349,76 @@ export const chatRepo = {
   },
 };
 
+const trackSeenSnapshots = new WeakMap();
+const trackLikedSnapshots = new WeakMap();
+const priceHistSnapshots = new WeakMap();
+
+function snapKey(env) {
+  return env?.DB || env?.GROUP_SETTINGS || null;
+}
+
+function getSnap(wm, env) {
+  const k = snapKey(env);
+  return k ? wm.get(k) : null;
+}
+
+function setSnap(wm, env, val) {
+  const k = snapKey(env);
+  if (k) wm.set(k, val);
+}
+
+function cloneFlat(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    out[k] = v && typeof v === "object" ? { ...v } : v;
+  }
+  return out;
+}
+
+function cloneNested(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v && typeof v === "object") out[k] = { ...v };
+  }
+  return out;
+}
+
 export const trackRepo = {
   async loadTrackConfig(env) {
-    const raw = await kvGetJson(env, TRACK_CONFIG_KEY, { cache: false });
+    const raw = await kvGetJson(env, TRACK_CONFIG_KEY, { cache: true });
     return normalizeTrackConfig(raw);
   },
   saveTrackConfig(env, cfg) {
-    return kvPutJson(env, TRACK_CONFIG_KEY, cfg, { cache: false });
+    return kvPutJson(env, TRACK_CONFIG_KEY, cfg, { cache: true });
   },
   async loadTrackSeen(env) {
-    const seen = await stateGetJson(env, TRACK_SEEN_KEY);
-    return seen && typeof seen === "object" ? seen : {};
+    const { map, fromLegacy } = await kvMapLoad(env, "track_seen", TRACK_SEEN_KEY, { kvFallback: true });
+    setSnap(trackSeenSnapshots, env, { data: cloneFlat(map), fromLegacy });
+    return map;
   },
-  saveTrackSeen(env, seen) {
-    return statePutJson(env, TRACK_SEEN_KEY, seen);
+  async saveTrackSeen(env, seen) {
+    const prev = getSnap(trackSeenSnapshots, env);
+    const writes = await kvMapSaveDelta(env, "track_seen", seen, prev?.fromLegacy ? {} : prev?.data || {}, {
+      legacyStateKey: TRACK_SEEN_KEY,
+      dropLegacy: Boolean(prev?.fromLegacy),
+    });
+    setSnap(trackSeenSnapshots, env, { data: cloneFlat(seen), fromLegacy: false });
+    return writes;
   },
   async loadTrackLiked(env) {
-    const liked = await stateGetJson(env, TRACK_LIKED_KEY);
-    return liked && typeof liked === "object" ? liked : {};
+    const { map, fromLegacy } = await kvMapLoad(env, "track_liked", TRACK_LIKED_KEY, { numeric: true });
+    setSnap(trackLikedSnapshots, env, { data: { ...map }, fromLegacy });
+    return map;
   },
-  saveTrackLiked(env, liked) {
-    return statePutJson(env, TRACK_LIKED_KEY, liked);
+  async saveTrackLiked(env, liked) {
+    const prev = getSnap(trackLikedSnapshots, env);
+    const writes = await kvMapSaveDelta(env, "track_liked", liked, prev?.fromLegacy ? {} : prev?.data || {}, {
+      numeric: true,
+      legacyStateKey: TRACK_LIKED_KEY,
+      dropLegacy: Boolean(prev?.fromLegacy),
+    });
+    setSnap(trackLikedSnapshots, env, { data: { ...liked }, fromLegacy: false });
+    return writes;
   },
 };
 
@@ -405,10 +498,24 @@ export const priceRepo = {
   savePriceSnapshot(env, src, snap) {
     return statePutJson(env, `${PRICE_SNAP_PREFIX}${src}`, snap, { ttl: PRICE_KEEP_S });
   },
-  getPriceHistory(env, src) {
+  async getPriceHistory(env, src) {
+    if (src === "all") {
+      const { map, fromLegacy } = await priceHistLoad(env, `${PRICE_HIST_PREFIX}all`);
+      setSnap(priceHistSnapshots, env, { data: cloneNested(map), fromLegacy });
+      return map;
+    }
     return stateGetJson(env, `${PRICE_HIST_PREFIX}${src}`);
   },
-  savePriceHistory(env, src, hist) {
+  async savePriceHistory(env, src, hist) {
+    if (src === "all") {
+      const prev = getSnap(priceHistSnapshots, env);
+      const writes = await priceHistSaveDelta(env, hist, prev?.fromLegacy ? {} : prev?.data || {}, {
+        legacyStateKey: `${PRICE_HIST_PREFIX}all`,
+        dropLegacy: Boolean(prev?.fromLegacy),
+      });
+      setSnap(priceHistSnapshots, env, { data: cloneNested(hist), fromLegacy: false });
+      return writes;
+    }
     return statePutJson(env, `${PRICE_HIST_PREFIX}${src}`, hist);
   },
   getPriceWeek(env, src) {
@@ -416,6 +523,18 @@ export const priceRepo = {
   },
   savePriceWeek(env, src, week) {
     return statePutJson(env, `${PRICE_WEEK_PREFIX}${src}`, week, { ttl: PRICE_KEEP_S });
+  },
+  getPriceMeta(env) {
+    return stateGetJson(env, "price:meta");
+  },
+  savePriceMeta(env, meta) {
+    return statePutJson(env, "price:meta", meta);
+  },
+  getPriceLast(env) {
+    return stateGetJson(env, "price:last");
+  },
+  savePriceLast(env, last) {
+    return statePutJson(env, "price:last", last);
   },
 };
 

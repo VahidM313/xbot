@@ -38,12 +38,13 @@ database_name = "xbot-state"
 # IG_PROXIES = ""
 # REDDIT_USER_AGENT = "cloudflare-workers:xbot:v2.1 (by /u/your_reddit_name)"
 
-# Checks followed X accounts for new posts (see /ch and /list). Busy
-# accounts are checked every 5 minutes, regular ones every 15, quiet
-# ones every 45 and silent ones every 3 hours (5-minute without D1).
+# First cron (every minute, or every 5 min without D1) checks followed X accounts
+# using adaptive activity tiers (5m / 10m / 20m / 30m) and runs a lightweight
+# 1-minute crypto alert tick on off-5-minute slots when crypto alerts exist.
 #
-# Second cron runs prices (src/features/prices/bot.js) every 5 minutes: alerts,
-# 1h/24h/7d/1M/1Y history, and scheduled dashboard routines.
+# Second cron runs prices (src/features/prices/bot.js) every 5 minutes using
+# market-hours scheduling (src/features/prices/schedule.js), history deltas, and
+# scheduled 6h dashboard routines.
 [triggers]
 crons = ["* * * * *", "*/5 * * * *"]
 

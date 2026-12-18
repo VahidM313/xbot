@@ -549,7 +549,7 @@ function uploadFields(chatId, replyParams, item, captionHtml) {
   });
 }
 
-function buildStreamingMultipart(fields, fileField, fileName, fileType, mediaBody, maxBytes) {
+export function buildStreamingMultipart(fields, fileField, fileName, fileType, mediaBody, maxBytes) {
   const boundary = `----xbot${crypto.randomUUID().replace(/-/g, "")}`;
   const enc = new TextEncoder();
   let head = "";

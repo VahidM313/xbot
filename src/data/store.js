@@ -75,10 +75,167 @@ function hasDb(env) {
 
 async function db(env) {
   if (!tableReady.has(env.DB)) {
-    await env.DB.prepare("CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER)").run();
-    tableReady.add(env.DB);
+    const d = env.DB;
+    await d.prepare("CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER)").run();
+    await d.prepare("CREATE INDEX IF NOT EXISTS idx_state_exp ON state (exp) WHERE exp IS NOT NULL").run();
+    await d.prepare("CREATE TABLE IF NOT EXISTS track_seen (k TEXT PRIMARY KEY, v TEXT NOT NULL)").run();
+    await d.prepare("CREATE TABLE IF NOT EXISTS track_liked (k TEXT PRIMARY KEY, ts INTEGER NOT NULL)").run();
+    await d.prepare("CREATE INDEX IF NOT EXISTS idx_track_liked_ts ON track_liked (ts)").run();
+    await d.prepare("CREATE TABLE IF NOT EXISTS price_history (item_id TEXT NOT NULL, jday TEXT NOT NULL, price REAL NOT NULL, PRIMARY KEY (item_id, jday))").run();
+    await d.prepare("CREATE INDEX IF NOT EXISTS idx_price_history_jday ON price_history (jday)").run();
+    tableReady.add(d);
   }
   return env.DB;
+}
+
+async function runBatch(d, stmts) {
+  if (!stmts.length) return;
+  if (typeof d.batch === "function") {
+    await d.batch(stmts);
+    return;
+  }
+  for (const s of stmts) await s.run();
+}
+
+export async function kvMapLoad(env, table, legacyStateKey, { numeric = false, kvFallback = false } = {}) {
+  if (!hasDb(env)) {
+    const raw = await kvGetJson(env, legacyStateKey, { cache: false });
+    return { map: raw && typeof raw === "object" ? raw : {}, fromLegacy: false };
+  }
+  const d = await db(env);
+  const valCol = numeric ? "ts" : "v";
+  const res = await d.prepare(`SELECT k, ${valCol} FROM ${table}`).all();
+  const rows = res?.results || [];
+  if (rows.length > 0) {
+    const map = {};
+    for (const r of rows) {
+      map[r.k] = numeric ? Number(r.ts) : parseMaybeJson(r.v);
+    }
+    return { map, fromLegacy: false };
+  }
+  const legacyRow = await d.prepare("SELECT v FROM state WHERE k = ?").bind(legacyStateKey).first();
+  if (legacyRow?.v) {
+    try {
+      const parsed = JSON.parse(legacyRow.v);
+      if (parsed && typeof parsed === "object") return { map: parsed, fromLegacy: true };
+    } catch {
+      // ignore invalid legacy JSON
+    }
+  }
+  if (kvFallback && env?.GROUP_SETTINGS) {
+    const kvVal = await kvGetJson(env, legacyStateKey, { cache: false });
+    if (kvVal && typeof kvVal === "object") return { map: kvVal, fromLegacy: true };
+  }
+  return { map: {}, fromLegacy: false };
+}
+
+function parseMaybeJson(v) {
+  if (typeof v === "string" && (v.startsWith("{") || v.startsWith("["))) {
+    try {
+      return JSON.parse(v);
+    } catch {
+      return v;
+    }
+  }
+  return v;
+}
+
+function encodeCellValue(v) {
+  return typeof v === "string" ? v : JSON.stringify(v);
+}
+
+export async function kvMapSaveDelta(env, table, nextMap, prevMap = {}, { numeric = false, legacyStateKey = null, dropLegacy = false } = {}) {
+  if (!hasDb(env)) {
+    return kvPutJson(env, legacyStateKey, nextMap, { cache: false });
+  }
+  const d = await db(env);
+  const valCol = numeric ? "ts" : "v";
+  const stmts = [];
+  const upsert = d.prepare(`INSERT INTO ${table} (k, ${valCol}) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET ${valCol} = excluded.${valCol}`);
+  const del = d.prepare(`DELETE FROM ${table} WHERE k = ?`);
+
+  for (const [k, rawVal] of Object.entries(nextMap || {})) {
+    if (rawVal === undefined || rawVal === null) continue;
+    const val = numeric ? Number(rawVal) : encodeCellValue(rawVal);
+    if (numeric && !Number.isFinite(val)) continue;
+    const hasPrev = Object.prototype.hasOwnProperty.call(prevMap || {}, k);
+    const prevVal = hasPrev ? (numeric ? Number(prevMap[k]) : encodeCellValue(prevMap[k])) : undefined;
+    if (!hasPrev || prevVal !== val) {
+      stmts.push(upsert.bind(k, val));
+    }
+  }
+  for (const k of Object.keys(prevMap || {})) {
+    if (!Object.prototype.hasOwnProperty.call(nextMap || {}, k)) {
+      stmts.push(del.bind(k));
+    }
+  }
+  if (dropLegacy && legacyStateKey) {
+    stmts.push(d.prepare("DELETE FROM state WHERE k = ?").bind(legacyStateKey));
+  }
+  await runBatch(d, stmts);
+  return stmts.length;
+}
+
+export async function priceHistLoad(env, legacyStateKey = "price:hist:all") {
+  if (!hasDb(env)) {
+    const raw = await kvGetJson(env, legacyStateKey, { cache: false });
+    return { map: raw && typeof raw === "object" ? raw : {}, fromLegacy: false };
+  }
+  const d = await db(env);
+  const res = await d.prepare("SELECT item_id, jday, price FROM price_history").all();
+  const rows = res?.results || [];
+  if (rows.length > 0) {
+    const map = {};
+    for (const r of rows) {
+      if (!map[r.item_id]) map[r.item_id] = {};
+      map[r.item_id][r.jday] = Number(r.price);
+    }
+    return { map, fromLegacy: false };
+  }
+  const legacyRow = await d.prepare("SELECT v FROM state WHERE k = ?").bind(legacyStateKey).first();
+  if (legacyRow?.v) {
+    try {
+      const parsed = JSON.parse(legacyRow.v);
+      if (parsed && typeof parsed === "object") return { map: parsed, fromLegacy: true };
+    } catch {
+      // ignore invalid legacy JSON
+    }
+  }
+  return { map: {}, fromLegacy: false };
+}
+
+export async function priceHistSaveDelta(env, nextHist, prevHist = {}, { legacyStateKey = "price:hist:all", dropLegacy = false } = {}) {
+  if (!hasDb(env)) {
+    return kvPutJson(env, legacyStateKey, nextHist, { cache: false });
+  }
+  const d = await db(env);
+  const stmts = [];
+  const upsert = d.prepare(
+    "INSERT INTO price_history (item_id, jday, price) VALUES (?, ?, ?) ON CONFLICT(item_id, jday) DO UPDATE SET price = excluded.price"
+  );
+  const del = d.prepare("DELETE FROM price_history WHERE item_id = ? AND jday = ?");
+
+  for (const [itemId, days] of Object.entries(nextHist || {})) {
+    const prevDays = prevHist?.[itemId] || {};
+    for (const [jday, rawPrice] of Object.entries(days || {})) {
+      const price = Number(rawPrice);
+      if (!Number.isFinite(price)) continue;
+      if (prevDays[jday] !== price) stmts.push(upsert.bind(itemId, jday, price));
+    }
+  }
+  for (const [itemId, prevDays] of Object.entries(prevHist || {})) {
+    const nextDays = nextHist?.[itemId] || {};
+    for (const jday of Object.keys(prevDays || {})) {
+      if (!Object.prototype.hasOwnProperty.call(nextDays, jday)) {
+        stmts.push(del.bind(itemId, jday));
+      }
+    }
+  }
+  if (dropLegacy && legacyStateKey) {
+    stmts.push(d.prepare("DELETE FROM state WHERE k = ?").bind(legacyStateKey));
+  }
+  await runBatch(d, stmts);
+  return stmts.length;
 }
 
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -127,7 +284,12 @@ export function statePutJson(env, key, value, opts) {
 
 export async function pruneState(env) {
   if (!hasDb(env)) return;
-  await (await db(env)).prepare("DELETE FROM state WHERE exp IS NOT NULL AND exp < ?").bind(nowS()).run();
+  const now = nowS();
+  const d = await db(env);
+  await runBatch(d, [
+    d.prepare("DELETE FROM state WHERE exp IS NOT NULL AND exp < ?").bind(now),
+    d.prepare("DELETE FROM track_liked WHERE ts < ?").bind(now - 2 * 86400),
+  ]);
 }
 
 export function runMinutes(env) {

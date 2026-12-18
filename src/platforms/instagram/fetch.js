@@ -182,8 +182,9 @@ async function probeInstagramCarouselSlides(proxyUrl, firstItem, expectedCount) 
   const collected = [firstItem];
   const seenUrls = new Set([firstItem.url]);
   const batchSize = expectedCount ? 5 : 4;
+  let rateLimited = false;
 
-  for (let start = 2; start <= maxIndex; start += batchSize) {
+  for (let start = 2; start <= maxIndex && !rateLimited; start += batchSize) {
     const end = Math.min(start + batchSize - 1, maxIndex);
     const indices = [];
     for (let i = start; i <= end; i++) indices.push(i);
@@ -195,6 +196,7 @@ async function probeInstagramCarouselSlides(proxyUrl, firstItem, expectedCount) 
         const res = await fetchWithTimeout(u.toString(), { headers: { "User-Agent": "TelegramBot (like TwitterBot)", Accept: "text/html" }, redirect: "follow" }, 3500);
         if (!res.ok) {
           discardBody(res);
+          if (res.status === 403 || res.status === 429) rateLimited = true;
           return null;
         }
         const html = await res.text();
@@ -251,7 +253,21 @@ export async function fetchBestInstagramLocal(env, target) {
   let markFirst;
   const firstUsable = new Promise((resolve) => (markFirst = resolve));
 
-  const runner = async () => {
+  const hasWinner = igRecentWinners.length > 0 && hosts.includes(igRecentWinners[0]);
+  const runner = async (idx) => {
+    // Give the last winning mirror a short head start before waking backup mirrors.
+    if (hasWinner && idx > 0) {
+      await new Promise((resolve) => {
+        let onAbort = null;
+        const timer = setTimeout(() => {
+          if (onAbort) signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, 250);
+        onAbort = () => { clearTimeout(timer); resolve(); };
+        if (signal.aborted) { clearTimeout(timer); resolve(); }
+        else signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
     while (queue.length > 0 && !signal.aborted) {
       const host = queue.shift();
       const cand = await queryInstagramProxyRaw(target, host, signal).catch(() => null);
@@ -267,7 +283,7 @@ export async function fetchBestInstagramLocal(env, target) {
       );
     }
   };
-  const runners = Array.from({ length: Math.min(IG_PARALLEL_MIRRORS, queue.length) }, runner);
+  const runners = Array.from({ length: Math.min(IG_PARALLEL_MIRRORS, queue.length) }, (_, idx) => runner(idx));
   const allDone = Promise.all(runners).then(() => Promise.all(checks));
 
   await Promise.race([firstUsable, allDone]);

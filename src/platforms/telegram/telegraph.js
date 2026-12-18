@@ -1,5 +1,5 @@
 import { globalRepo } from "../../data/repos.js";
-import { fetchJson, fetchWithTimeout } from "../../util.js";
+import { discardBody, fetchJson, fetchWithTimeout } from "../../util.js";
 import { extractXMediaItems } from "../x/media.js";
 import { xUrlOf } from "../x/target.js";
 import { displayText, getTranslation } from "../x/translate.js";
@@ -124,7 +124,10 @@ async function publishTelegraphPage(env, { title, authorName, authorUrl, content
         return_content: false,
       }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      discardBody(res);
+      return null;
+    }
     const data = await res.json();
     const url = data?.ok ? data.result?.url : null;
     if (url && cacheKey) {

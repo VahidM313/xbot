@@ -15,15 +15,20 @@ function emptyChatEntity(message) {
   };
 }
 
+const VERIFY_CONCURRENCY = 4;
+
 export async function verifyXHandles(handles) {
-  const checked = await Promise.all(
-    handles.map(async (h) => [h, await fetchXUser(h).catch(() => null)])
-  );
   const found = [];
   const missing = [];
-  for (const [h, user] of checked) {
-    if (user?.screen_name || user?.id) found.push(h);
-    else missing.push(h);
+  for (let i = 0; i < handles.length; i += VERIFY_CONCURRENCY) {
+    const slice = handles.slice(i, i + VERIFY_CONCURRENCY);
+    const checked = await Promise.all(
+      slice.map(async (h) => [h, await fetchXUser(h).catch(() => null)])
+    );
+    for (const [h, user] of checked) {
+      if (user?.screen_name || user?.id) found.push(h);
+      else missing.push(h);
+    }
   }
   return { found, missing };
 }

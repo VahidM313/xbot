@@ -77,8 +77,8 @@ export const PROXY_TIMEOUT_MS = 4500;
 // send a better answer before they are cancelled.
 export const IG_GRACE_MS = 300;
 
-// How many Instagram mirrors are asked at the same time (a Worker may hold 6 connections).
-export const IG_PARALLEL_MIRRORS = 6;
+// How many Instagram mirrors are asked at the same time (leave headroom in CF's 6-connection pool for media validation).
+export const IG_PARALLEL_MIRRORS = 3;
 
 
 // Telegram's limit for uploaded files (photos 10 MB); links it fetches itself stop at 20 MB.

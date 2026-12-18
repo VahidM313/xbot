@@ -7,7 +7,8 @@ import { replyTextSpec, tableSpec } from "../../platforms/telegram/message.js";
 import { sendMessageSpec } from "../../platforms/telegram/render.js";
 import { getCommandHelpLines } from "../../commands/help.js";
 import { DEFAULT_MAIN_CATEGORIES, ITEM_BY_ID, PRICE_ITEMS, SOURCES, findPriceItem, matchPriceWords, parsePriceCategory } from "./catalog.js";
-import { fetchAllPriceSources, fetchTgjuHistory } from "./sources.js";
+import { buildPriceFetchPlan } from "./schedule.js";
+import { fetchAllPriceSources, fetchIsig, fetchTgjuHistory } from "./sources.js";
 import {
   ALERT_COOLDOWN_MS,
   DAYS_PER_MONTH,
@@ -32,6 +33,8 @@ import {
 
 export const PRICE_CRON = "*/5 * * * *";
 const HISTORY_KEEP_DAYS = DAYS_PER_YEAR + 5;
+const HISTORY_WRITE_INTERVAL_MS = 60 * 60_000;
+const LOCAL_BACKFILL_BATCH = 8;
 const CACHE_TTL_MS = 60_000;
 const STALE_SOURCE_GAP_MS = 30 * 60_000;
 
@@ -41,20 +44,32 @@ export function clearPriceCaches() {
   sourcesCache = { ts: 0, sources: null, hasStocks: false, hasYahoo: false, hasEnergyPages: false };
 }
 
-function lookupHistoryPrice(itemHistory, nowMs, daysAgo) {
+function buildDiffLookupWindows(nowMs) {
+  const maxDays = DAYS_PER_YEAR + 3;
+  const targets = jalaliDaysBack(nowMs, maxDays);
+  const windowFor = (daysAgo) =>
+    [0, -1, 1, -2, 2]
+      .map((offset) => daysAgo - 1 + offset)
+      .filter((idx) => idx >= 0 && idx < targets.length)
+      .map((idx) => targets[idx]);
+  return {
+    d24h: windowFor(1),
+    d7d: windowFor(DAYS_PER_WEEK),
+    d1m: windowFor(DAYS_PER_MONTH),
+    d1y: windowFor(DAYS_PER_YEAR),
+  };
+}
+
+function lookupHistoryWindow(itemHistory, keys) {
   if (!itemHistory) return null;
-  const targets = jalaliDaysBack(nowMs, daysAgo + 3);
-  for (const offset of [0, -1, 1, -2, 2]) {
-    const idx = daysAgo - 1 + offset;
-    if (idx >= 0 && idx < targets.length && validNumber(itemHistory[targets[idx]])) {
-      return itemHistory[targets[idx]];
-    }
+  for (const k of keys) {
+    if (validNumber(itemHistory[k])) return itemHistory[k];
   }
   return null;
 }
 
-async function loadSourcesFast(nowMs, { fresh = false, needStocks = true, needEnergyPages = true } = {}) {
-  const needYahoo = needStocks || needEnergyPages;
+async function loadSourcesFast(nowMs, { fresh = false, needStocks = true, needEnergyPages = true, plan = null, cacheBust = true } = {}) {
+  const needYahoo = plan ? Boolean(plan.yhSymbols?.length) : needStocks || needEnergyPages;
   const cacheFresh = !fresh && sourcesCache.sources && nowMs - sourcesCache.ts < CACHE_TTL_MS;
   if (
     cacheFresh &&
@@ -65,20 +80,28 @@ async function loadSourcesFast(nowMs, { fresh = false, needStocks = true, needEn
     return sourcesCache.sources;
   }
   if (offloadAvailable() && needYahoo) {
-    const out = await offload("prices", { nowMs }, 9_000);
+    const out = await offload("prices", { nowMs, ...(plan ? { plan } : {}) }, 9_000);
     if (out.ok && out.result) {
       sourcesCache = { ts: nowMs, sources: out.result, hasStocks: true, hasYahoo: true, hasEnergyPages: true };
       return out.result;
     }
   }
-  const res = await fetchAllPriceSources(nowMs, { needStocks, needEnergyPages });
+  const res = await fetchAllPriceSources(nowMs, { needStocks, needEnergyPages, plan, cacheBust });
+  const prev = sourcesCache.sources || {};
+  const merged = {
+    tgju: { ...(prev.tgju || {}), ...(res.tgju || {}) },
+    isig: { ...(prev.isig || {}), ...(res.isig || {}) },
+    alch: { ...(prev.alch || {}), ...(res.alch || {}) },
+    yh: { ...(prev.yh || {}), ...(res.yh || {}) },
+    aaa: { ...(prev.aaa || {}), ...(res.aaa || {}) },
+  };
   sourcesCache = {
     ts: nowMs,
-    sources: {
-      ...(cacheFresh ? sourcesCache.sources : {}),
+    sources: plan ? merged : {
+      ...(cacheFresh ? prev : {}),
       ...res,
-      yh: needYahoo ? res.yh : (cacheFresh ? sourcesCache.sources?.yh || {} : {}),
-      aaa: needEnergyPages ? res.aaa : (cacheFresh ? sourcesCache.sources?.aaa || {} : {}),
+      yh: needYahoo ? res.yh : (cacheFresh ? prev.yh || {} : {}),
+      aaa: needEnergyPages ? res.aaa : (cacheFresh ? prev.aaa || {} : {}),
     },
     hasStocks: needStocks || (cacheFresh && sourcesCache.hasStocks),
     hasYahoo: needYahoo || (cacheFresh && sourcesCache.hasYahoo),
@@ -87,18 +110,9 @@ async function loadSourcesFast(nowMs, { fresh = false, needStocks = true, needEn
   return sourcesCache.sources;
 }
 
-export async function getPriceSnapshots(
-  env,
-  nowMs = Date.now(),
-  { fresh = false, needHistory = true, needStocks = true, needEnergyPages = true, preferredSrc = null, priceSources = null } = {}
-) {
-  const [sources, history, intraday] = await Promise.all([
-    loadSourcesFast(nowMs, { fresh, needStocks, needEnergyPages }),
-    needHistory ? priceRepo.getPriceHistory(env, "all").catch(() => ({})) : Promise.resolve({}),
-    needHistory ? priceRepo.getPriceSnapshot(env, "hour1").catch(() => null) : Promise.resolve(null),
-  ]);
-
+function buildSnapshotsFromSources(sources, history, intraday, nowMs, { preferredSrc = null, priceSources = null } = {}) {
   const hourPrices = intraday && nowMs - (intraday.ts || 0) <= 95 * 60_000 && nowMs - (intraday.ts || 0) >= 35 * 60_000 ? intraday.prices || {} : {};
+  const windows = buildDiffLookupWindows(nowMs);
 
   const snaps = [];
   for (const item of PRICE_ITEMS) {
@@ -130,10 +144,10 @@ export async function getPriceSnapshots(
     const itemHist = { ...(chosen.history || {}), ...(history?.[item.id] || {}) };
     const price = chosen.price;
     const d1h = validNumber(chosen.d1h) ? chosen.d1h : pctDiff(price, hourPrices[item.id]);
-    const d24h = validNumber(chosen.d24h) ? chosen.d24h : pctDiff(price, lookupHistoryPrice(itemHist, nowMs, 1));
-    const d7d = validNumber(chosen.d7d) ? chosen.d7d : pctDiff(price, lookupHistoryPrice(itemHist, nowMs, DAYS_PER_WEEK));
-    const d1m = validNumber(chosen.d1m) ? chosen.d1m : pctDiff(price, lookupHistoryPrice(itemHist, nowMs, DAYS_PER_MONTH));
-    const d1y = validNumber(chosen.d1y) ? chosen.d1y : pctDiff(price, lookupHistoryPrice(itemHist, nowMs, DAYS_PER_YEAR));
+    const d24h = validNumber(chosen.d24h) ? chosen.d24h : pctDiff(price, lookupHistoryWindow(itemHist, windows.d24h));
+    const d7d = validNumber(chosen.d7d) ? chosen.d7d : pctDiff(price, lookupHistoryWindow(itemHist, windows.d7d));
+    const d1m = validNumber(chosen.d1m) ? chosen.d1m : pctDiff(price, lookupHistoryWindow(itemHist, windows.d1m));
+    const d1y = validNumber(chosen.d1y) ? chosen.d1y : pctDiff(price, lookupHistoryWindow(itemHist, windows.d1y));
 
     const allSources = Object.fromEntries(
       Object.entries(item.sources)
@@ -168,6 +182,19 @@ export async function getPriceSnapshots(
   }
 
   return snaps;
+}
+
+export async function getPriceSnapshots(
+  env,
+  nowMs = Date.now(),
+  { fresh = false, needHistory = true, needStocks = true, needEnergyPages = true, preferredSrc = null, priceSources = null, plan = null, cacheBust = true } = {}
+) {
+  const [sources, history, intraday] = await Promise.all([
+    loadSourcesFast(nowMs, { fresh, needStocks, needEnergyPages, plan, cacheBust }),
+    needHistory ? priceRepo.getPriceHistory(env, "all").catch(() => ({})) : Promise.resolve({}),
+    needHistory ? priceRepo.getPriceSnapshot(env, "hour1").catch(() => null) : Promise.resolve(null),
+  ]);
+  return buildSnapshotsFromSources(sources, history, intraday, nowMs, { preferredSrc, priceSources });
 }
 
 function pruneHistory(hist, nowMs) {
@@ -206,9 +233,8 @@ function mergeLegacySources(kvSources, cfg, chatId) {
 export async function sendPricesView(env, message, { args = [], nowMs = Date.now(), forceAll = false } = {}) {
   const chatId = String(message.chat.id);
   const dest = messageDestination(message);
-  const [storedLang, kvPriceSources, priceCfg] = await Promise.all([
-    chatRepo.getLang(env, chatId),
-    chatRepo.getPriceSources(env, chatId),
+  const [{ lang: storedLang, priceSources: kvPriceSources }, priceCfg] = await Promise.all([
+    chatRepo.getChatPricePrefs(env, chatId),
     priceRepo.loadPriceConfig(env),
   ]);
   const priceSources = mergeLegacySources(kvPriceSources, priceCfg, chatId);
@@ -278,6 +304,7 @@ export async function sendPricesView(env, message, { args = [], nowMs = Date.now
     needHistory: showDiffs,
     needStocks: catArg === "stock" || (!catArg && !itemArg) || itemArg?.cat === "stock",
     needEnergyPages: catArg === "oil" || (!catArg && !itemArg) || itemArg?.cat === "oil",
+    cacheBust: false,
   });
   if (snaps.length === 0) {
     return sendMessageSpec(env, dest, replyTextSpec(["منابع قیمت موقتاً در دسترس نیستند."], { replyTo: message.message_id }));
@@ -557,9 +584,8 @@ export async function handleExcCommand(env, message, args = [], nowMs = Date.now
   }
 
   const chatId = String(message.chat.id);
-  const [storedLang, kvPriceSources, priceCfg] = await Promise.all([
-    chatRepo.getLang(env, chatId),
-    chatRepo.getPriceSources(env, chatId),
+  const [{ lang: storedLang, priceSources: kvPriceSources }, priceCfg] = await Promise.all([
+    chatRepo.getChatPricePrefs(env, chatId),
     priceRepo.loadPriceConfig(env),
   ]);
   const priceSources = mergeLegacySources(kvPriceSources, priceCfg, chatId);
@@ -570,6 +596,7 @@ export async function handleExcCommand(env, message, args = [], nowMs = Date.now
     needHistory: false,
     needStocks: false,
     needEnergyPages: false,
+    cacheBust: false,
   });
   const byId = new Map(snaps.map((s) => [s.id, s]));
   const fromRate = tomanPerUnit(fromUnit, byId);
@@ -827,50 +854,183 @@ function evaluateAlert(a, snap, nowMs, eventsByChat) {
   return { ...a, lastFiredAt: nowMs };
 }
 
-export async function runPrices(env, nowMs = Date.now()) {
-  const [snaps, cfg, hist, hourSnap] = await Promise.all([
-    getPriceSnapshots(env, nowMs, { fresh: true }),
+const CRYPTO_ITEM_IDS = new Set(PRICE_ITEMS.filter((i) => i.cat === "crypto").map((i) => i.id));
+
+function stripHistories(sources) {
+  const out = {};
+  for (const [src, map] of Object.entries(sources || {})) {
+    if (!map || typeof map !== "object") continue;
+    const clean = {};
+    for (const [k, entry] of Object.entries(map)) {
+      if (!entry || !validNumber(entry.price)) continue;
+      const { history: _omit, ...rest } = entry;
+      clean[k] = rest;
+    }
+    if (Object.keys(clean).length) out[src] = clean;
+  }
+  return out;
+}
+
+function mergeSources(base, fresh) {
+  return {
+    tgju: { ...(base?.tgju || {}), ...(fresh?.tgju || {}) },
+    isig: { ...(base?.isig || {}), ...(fresh?.isig || {}) },
+    alch: { ...(base?.alch || {}), ...(fresh?.alch || {}) },
+    yh: { ...(base?.yh || {}), ...(fresh?.yh || {}) },
+    aaa: { ...(base?.aaa || {}), ...(fresh?.aaa || {}) },
+  };
+}
+
+async function dispatchAlertNotifications(env, triggeredByChat, nowMs, langByChat = null) {
+  let sentAlerts = 0;
+  for (const [chatId, events] of triggeredByChat) {
+    const lang = (langByChat?.get(String(chatId)) ?? (await chatRepo.getLang(env, chatId))) || "fa";
+    const stepEvents = events.filter((e) => e.kind === "step");
+    const targetEvents = events.filter((e) => e.kind !== "step");
+    const sentIds = await recordSentMessages(chatId, async () => {
+      if (stepEvents.length > 0) {
+        const id = await sendMessageSpec(env, chatId, formatAlertNotification(stepEvents, nowMs, { lang }));
+        if (id) sentAlerts++;
+      }
+      if (targetEvents.length > 0) {
+        const id = await sendMessageSpec(env, chatId, formatTargetAlertNotification(targetEvents, nowMs, { lang }));
+        if (id) sentAlerts++;
+      }
+    });
+    if (sentIds.length) await chatRepo.rememberRmIds(env, chatId, sentIds).catch(() => {});
+  }
+  return sentAlerts;
+}
+
+// Lightweight 1-minute tick for 24/7 crypto alerts only (1 HTTP POST to isig; 0 D1 writes when idle).
+export async function runCryptoPricesTick(env, nowMs = Date.now()) {
+  const cfg = await priceRepo.loadPriceConfig(env);
+  const cryptoAlerts = (cfg.alerts || []).filter((a) => CRYPTO_ITEM_IDS.has(a.itemId));
+  if (cryptoAlerts.length === 0) return { checked: false, sentAlerts: 0 };
+
+  const isig = await fetchIsig();
+  if (!isig || Object.keys(isig).length === 0) return { checked: false, sentAlerts: 0 };
+
+  const prev = sourcesCache.sources || { tgju: {}, isig: {}, alch: {}, yh: {}, aaa: {} };
+  sourcesCache = { ...sourcesCache, ts: nowMs, sources: { ...prev, isig: { ...(prev.isig || {}), ...isig } } };
+
+  const snaps = buildSnapshotsFromSources({ isig }, null, null, nowMs);
+  const byId = new Map(snaps.map((s) => [s.id, s]));
+  const triggeredByChat = new Map();
+  let alertsChanged = false;
+  const nextAlerts = (cfg.alerts || []).map((a) => {
+    if (!CRYPTO_ITEM_IDS.has(a.itemId)) return a;
+    const snap = byId.get(a.itemId);
+    const updated = evaluateAlert(a, snap, nowMs, triggeredByChat);
+    if (updated !== a) alertsChanged = true;
+    return updated;
+  });
+
+  const sentAlerts = triggeredByChat.size > 0 ? await dispatchAlertNotifications(env, triggeredByChat, nowMs) : 0;
+  if (alertsChanged) {
+    await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts });
+  }
+  return { checked: true, sentAlerts };
+}
+
+export async function runPrices(env, nowMs = Date.now(), { enforceMarketHours = false } = {}) {
+  const today = jalaliDayKey(nowMs);
+  const minNow = tehranMinuteOfDay(nowMs);
+  const hourNow = Math.floor(minNow / 60);
+  const minInHour = minNow % 60;
+  const slotId = hourNow % 6 === 0 && minInHour <= 25 ? `${today}:${hourNow}` : null;
+
+  const [cfg, hist, hourSnap, meta, lastSaved] = await Promise.all([
     priceRepo.loadPriceConfig(env),
     priceRepo.getPriceHistory(env, "all"),
     priceRepo.getPriceSnapshot(env, "hour1").catch(() => null),
+    enforceMarketHours ? priceRepo.getPriceMeta(env).catch(() => null) : Promise.resolve(null),
+    enforceMarketHours ? priceRepo.getPriceLast(env).catch(() => null) : Promise.resolve(null),
   ]);
+
+  const nextRoutines = { ...(cfg.routines || {}) };
+  for (const [cid, legacy] of Object.entries(cfg.chats || {})) {
+    if (!nextRoutines[cid] && legacy?.routine) {
+      nextRoutines[cid] = { enabled: true, thread: legacy.thread || null };
+    }
+  }
+  const hasDueRoutine = Object.values(nextRoutines).some((r) => {
+    if (!r?.enabled) return false;
+    if (r.everyMin) return nowMs - (r.lastSentAt || 0) >= r.everyMin * 60_000;
+    return Boolean(slotId && r.lastSlot !== slotId);
+  });
+
+  const plan = enforceMarketHours ? buildPriceFetchPlan(nowMs, meta || {}, { forceRoutine: hasDueRoutine }) : null;
+  const freshSources = await loadSourcesFast(nowMs, { fresh: true, plan });
+  const sources = enforceMarketHours && lastSaved ? mergeSources(lastSaved, freshSources) : freshSources;
+  if (enforceMarketHours && lastSaved) {
+    sourcesCache = { ...sourcesCache, ts: nowMs, sources };
+  }
+  const snaps = buildSnapshotsFromSources(sources, hist, hourSnap, nowMs);
   if (snaps.length === 0) return { updated: false, sentRoutines: 0, sentAlerts: 0 };
 
-  const today = jalaliDayKey(nowMs);
   const nextHist = { ...(hist || {}) };
+  let histDirty = meta?.lastHistWriteAt ? nowMs - meta.lastHistWriteAt >= HISTORY_WRITE_INTERVAL_MS : true;
 
   const shallowTgju = snaps.filter((s) => s.sources?.tgju && Object.keys(nextHist[s.id] || {}).length < 30);
   if (shallowTgju.length > 0) {
-    const keys = shallowTgju.map((s) => s.sources.tgju);
-    const offloaded = offloadAvailable() ? await offload("priceWeeks", { keys, length: HISTORY_KEEP_DAYS }, 15_000) : null;
+    const canOffload = offloadAvailable();
+    const batch = canOffload ? shallowTgju : shallowTgju.slice(0, LOCAL_BACKFILL_BATCH);
+    const keys = batch.map((s) => s.sources.tgju);
+    const offloaded = canOffload ? await offload("priceWeeks", { keys, length: HISTORY_KEEP_DAYS }, 15_000) : null;
     const fetched = offloaded?.ok && offloaded.result ? offloaded.result : await fetchTgjuHistory(keys, HISTORY_KEEP_DAYS);
-    for (const s of shallowTgju) {
+    for (const s of batch) {
       const m = fetched[s.sources.tgju];
-      if (m && Object.keys(m).length) nextHist[s.id] = { ...(nextHist[s.id] || {}), ...m };
+      if (m && Object.keys(m).length) {
+        nextHist[s.id] = { ...(nextHist[s.id] || {}), ...m };
+        histDirty = true;
+      }
     }
   }
 
   const pricesNow = {};
   for (const s of snaps) {
+    if (!nextHist[s.id]?.[today]) histDirty = true;
     nextHist[s.id] = { ...(nextHist[s.id] || {}), ...(s._liveHistory || {}), [today]: s.price };
     pricesNow[s.id] = s.price;
   }
-  await priceRepo.savePriceHistory(env, "all", pruneHistory(nextHist, nowMs));
+  let histWrites = 0;
+  if (histDirty) {
+    histWrites = (await priceRepo.savePriceHistory(env, "all", pruneHistory(nextHist, nowMs))) || 0;
+  }
 
   if (!hourSnap || nowMs - (hourSnap.ts || 0) >= 55 * 60_000) {
     await priceRepo.savePriceSnapshot(env, "hour1", { ts: nowMs, prices: pricesNow }).catch(() => {});
   }
 
+  if (enforceMarketHours && plan) {
+    const nextMeta = {
+      ...(meta || {}),
+      ...(plan.needDailyHist ? { lastDailyHistDay: today } : {}),
+      ...(plan.aaa ? { lastAaaAt: nowMs } : {}),
+      ...(plan.tseCap ? { lastTseCapAt: nowMs } : {}),
+      ...(plan.usCap ? { lastUsCapAt: nowMs } : {}),
+      ...(plan.windows?.iranOfficial ? { lastOfficialAt: nowMs } : {}),
+      ...(histDirty ? { lastHistWriteAt: nowMs } : {}),
+    };
+    const metaChanged = JSON.stringify(nextMeta) !== JSON.stringify(meta || {});
+    const stripped = stripHistories(sources);
+    const lastChanged = JSON.stringify(stripped) !== JSON.stringify(lastSaved || {});
+    const writes = [];
+    if (metaChanged) writes.push(priceRepo.savePriceMeta(env, nextMeta).catch(() => {}));
+    if (lastChanged) writes.push(priceRepo.savePriceLast(env, stripped).catch(() => {}));
+    if (writes.length) await Promise.all(writes);
+  }
+
   const byId = new Map(snaps.map((s) => [s.id, s]));
   const alertChatIds = [...new Set((cfg.alerts || []).map((a) => String(a.chatId)))];
-  const alertSourcesByChat = new Map(
-    await Promise.all(
-      alertChatIds.map(async (cid) => {
-        const kvSrc = await chatRepo.getPriceSources(env, cid);
-        return [cid, mergeLegacySources(kvSrc, cfg, cid)];
-      })
-    )
+  const alertPrefs = await Promise.all(
+    alertChatIds.map(async (cid) => [cid, await chatRepo.getChatPricePrefs(env, cid)])
   );
+  const alertSourcesByChat = new Map(
+    alertPrefs.map(([cid, prefs]) => [cid, mergeLegacySources(prefs.priceSources, cfg, cid)])
+  );
+  const alertLangByChat = new Map(alertPrefs.map(([cid, prefs]) => [cid, prefs.lang]));
   const triggeredByChat = new Map();
   let alertsChanged = false;
   const nextAlerts = (cfg.alerts || []).map((a) => {
@@ -886,73 +1046,48 @@ export async function runPrices(env, nowMs = Date.now()) {
     return updated;
   });
 
-  let sentAlerts = 0;
-  for (const [chatId, events] of triggeredByChat) {
-    const lang = (await chatRepo.getLang(env, chatId)) || "fa";
-    const stepEvents = events.filter((e) => e.kind === "step");
-    const targetEvents = events.filter((e) => e.kind !== "step");
-    const sentIds = await recordSentMessages(chatId, async () => {
-      if (stepEvents.length > 0) {
-        const id = await sendMessageSpec(env, chatId, formatAlertNotification(stepEvents, nowMs, { lang }));
-        if (id) sentAlerts++;
-      }
-      if (targetEvents.length > 0) {
-        const id = await sendMessageSpec(env, chatId, formatTargetAlertNotification(targetEvents, nowMs, { lang }));
-        if (id) sentAlerts++;
-      }
-    });
-    if (sentIds.length) await chatRepo.rememberRmIds(env, chatId, sentIds).catch(() => {});
-  }
+  const sentAlerts = await dispatchAlertNotifications(env, triggeredByChat, nowMs, alertLangByChat);
 
   // 6h fixed routine notifications: 00:00, 06:00, 12:00, 18:00 Tehran time (as tables)
+  const dueRoutines = Object.entries(nextRoutines).filter(([, r]) => {
+    if (!r?.enabled) return false;
+    if (r.everyMin) return nowMs - (r.lastSentAt || 0) >= r.everyMin * 60_000;
+    return Boolean(slotId && r.lastSlot !== slotId);
+  });
   let sentRoutines = 0;
-  const minNow = tehranMinuteOfDay(nowMs);
-  const hourNow = Math.floor(minNow / 60);
-  const minInHour = minNow % 60;
-  const slotId = hourNow % 6 === 0 && minInHour <= 25 ? `${today}:${hourNow}` : null;
-
-  const nextRoutines = { ...(cfg.routines || {}) };
-  for (const [cid, legacy] of Object.entries(cfg.chats || {})) {
-    if (!nextRoutines[cid] && legacy?.routine) {
-      nextRoutines[cid] = { enabled: true, thread: legacy.thread || null };
-    }
-  }
   let routinesChanged = false;
+  const ROUTINE_CONCURRENCY = 3;
 
-  for (const [chatId, r] of Object.entries(nextRoutines)) {
-    if (!r?.enabled) continue;
-    if (r.everyMin) {
-      if (nowMs - (r.lastSentAt || 0) < r.everyMin * 60_000) continue;
-    } else {
-      if (!slotId || r.lastSlot === slotId) continue;
-    }
-    const [storedLang, kvPriceSources] = await Promise.all([
-      chatRepo.getLang(env, chatId),
-      chatRepo.getPriceSources(env, chatId),
-    ]);
-    const priceSources = mergeLegacySources(kvPriceSources, cfg, chatId);
-    const lang = storedLang || "fa";
-    const dest = r.thread ? { chat_id: chatId, message_thread_id: r.thread } : chatId;
-    const hasSrc = Boolean(
-      priceSources?.default || Object.keys(priceSources?.cats || {}).length || Object.keys(priceSources?.items || {}).length
+  for (let i = 0; i < dueRoutines.length; i += ROUTINE_CONCURRENCY) {
+    const slice = dueRoutines.slice(i, i + ROUTINE_CONCURRENCY);
+    await Promise.all(
+      slice.map(async ([chatId, r]) => {
+        const { lang: storedLang, priceSources: kvPriceSources } = await chatRepo.getChatPricePrefs(env, chatId);
+        const priceSources = mergeLegacySources(kvPriceSources, cfg, chatId);
+        const lang = storedLang || "fa";
+        const dest = r.thread ? { chat_id: chatId, message_thread_id: r.thread } : chatId;
+        const hasSrc = Boolean(
+          priceSources?.default || Object.keys(priceSources?.cats || {}).length || Object.keys(priceSources?.items || {}).length
+        );
+        const chatSnaps = hasSrc ? buildSnapshotsFromSources(sources, hist, hourSnap, nowMs, { priceSources }) : snaps;
+        const filtered = chatSnaps.filter((s) => DEFAULT_MAIN_CATEGORIES.includes(s.cat));
+        let id = null;
+        const sentIds = await recordSentMessages(chatId, async () => {
+          id = await sendPriceTablesTo(env, dest, filtered, nowMs, { lang, showDiffs: false });
+        });
+        if (sentIds.length) await chatRepo.rememberRmIds(env, chatId, sentIds).catch(() => {});
+        if (id) {
+          sentRoutines++;
+          nextRoutines[chatId] = { ...r, ...(slotId ? { lastSlot: slotId } : {}), lastDay: today, lastSentAt: nowMs };
+          routinesChanged = true;
+        }
+      })
     );
-    const chatSnaps = hasSrc ? await getPriceSnapshots(env, nowMs, { priceSources }) : snaps;
-    const filtered = chatSnaps.filter((s) => DEFAULT_MAIN_CATEGORIES.includes(s.cat));
-    let id = null;
-    const sentIds = await recordSentMessages(chatId, async () => {
-      id = await sendPriceTablesTo(env, dest, filtered, nowMs, { lang, showDiffs: false });
-    });
-    if (sentIds.length) await chatRepo.rememberRmIds(env, chatId, sentIds).catch(() => {});
-    if (id) {
-      sentRoutines++;
-      nextRoutines[chatId] = { ...r, ...(slotId ? { lastSlot: slotId } : {}), lastDay: today, lastSentAt: nowMs };
-      routinesChanged = true;
-    }
   }
 
   if (alertsChanged || routinesChanged) {
     await priceRepo.savePriceConfig(env, { ...cfg, alerts: nextAlerts, routines: nextRoutines });
   }
 
-  return { updated: true, sentRoutines, sentAlerts };
+  return { updated: true, sentRoutines, sentAlerts, histWrites, windows: plan?.windows || null };
 }

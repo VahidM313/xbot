@@ -1,6 +1,6 @@
 import { MAX_IG_CAROUSEL, REDDIT_PROXIES, TOP_REDDIT_COMMENTS, config } from "../../config.js";
 import { fetchJson, fetchWithTimeout, discardBody, formatCount } from "../../util.js";
-import { isSilentVideo } from "../common/media.js";
+import { checkSilentVideoCached } from "../common/media.js";
 import { BAD_MEDIA_URL_RE, extractAllMetaContents, extractMetaContent, resolveAbsoluteUrl } from "../common/og.js";
 import { isProxyFailureStatus, pickHealthyProxies, recordProxyResult } from "../common/proxy-pool.js";
 
@@ -22,7 +22,10 @@ async function getRedditOAuthToken(env) {
       },
       body: "grant_type=client_credentials",
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      discardBody(res);
+      return null;
+    }
     const data = await res.json();
     if (data?.access_token) {
       cachedRedditToken = data.access_token;
@@ -255,23 +258,23 @@ export function formatRedditStats(post) {
 }
 
 export async function resolveRedditLocal(env, target) {
-  const [{ post, topComments }, bestProxy] = await Promise.all([
-    fetchRedditPostAndComments(env, target),
-    fetchBestRedditProxy(target),
-  ]);
+  const { post, topComments } = await fetchRedditPostAndComments(env, target);
 
   if (!post) {
+    const bestProxy = await fetchBestRedditProxy(target);
     if (!bestProxy) return null;
     const proxyVideo = (bestProxy.media || []).find((m) => m.type === "video");
-    if (proxyVideo && (await isSilentVideo(proxyVideo.url))) {
+    if (proxyVideo && (await checkSilentVideoCached(proxyVideo.url))) {
       bestProxy.media = bestProxy.media.map((m) => (m === proxyVideo ? { ...m, type: "animation" } : m));
     }
     return { platform: "reddit", kind: "proxy", bestProxy, media: bestProxy.media || [], target };
   }
 
   const { media, isVideo, videoIsGif, fallbackVideoUrl } = extractRedditMedia(post);
+  let bestProxy = null;
   let effectiveMedia = media;
   if (isVideo) {
+    bestProxy = await fetchBestRedditProxy(target);
     if (bestProxy?.media?.length) effectiveMedia = bestProxy.media;
     else if (fallbackVideoUrl) effectiveMedia = [{ type: "video", url: fallbackVideoUrl }];
     if (videoIsGif) {

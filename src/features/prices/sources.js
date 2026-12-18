@@ -68,16 +68,21 @@ function chunkKeys(list, size = TGJU_BATCH_SIZE) {
   return batches;
 }
 
-export async function fetchTgju({ skipIds = false } = {}) {
-  const keys = [...new Set(PRICE_ITEMS.map((i) => i.sources.tgju).filter(Boolean))];
+export async function fetchTgju({ skipIds = false, keys: onlyKeys = null, cacheBust = true } = {}) {
+  const allKeys = [...new Set(PRICE_ITEMS.map((i) => i.sources.tgju).filter(Boolean))];
+  const keys = Array.isArray(onlyKeys) ? onlyKeys.filter((k) => allKeys.includes(k)) : allKeys;
+  if (keys.length === 0) return {};
   const names = keys.filter((k) => !/^\d+$/.test(k));
   const ids = skipIds ? [] : keys.filter((k) => /^\d+$/.test(k));
-  const cacheBust = Date.now();
+  const bustParam = cacheBust ? `&_=${Date.now()}` : "";
+  const fetchOpts = cacheBust
+    ? { headers: { "User-Agent": UA, "Cache-Control": "no-cache", Pragma: "no-cache" } }
+    : { headers: { "User-Agent": UA }, cf: { cacheTtl: 30 } };
   const ask = async (list) => {
     if (!list.length) return [];
     const res = await fetchWithTimeout(
-      `https://api.tgju.org/v1/widget/tmp?keys=${encodeURIComponent(list.join(","))}&_=${cacheBust}`,
-      { headers: { "User-Agent": UA, "Cache-Control": "no-cache", Pragma: "no-cache" } },
+      `https://api.tgju.org/v1/widget/tmp?keys=${encodeURIComponent(list.join(","))}${bustParam}`,
+      fetchOpts,
       TIMEOUT_MS
     ).catch(() => null);
     if (!res?.ok) {
@@ -267,13 +272,16 @@ export function parseAlanchandPage(html) {
   };
 }
 
-export async function fetchAlch({ skipPages = false } = {}) {
+export async function fetchAlch({ skipPages = false, live: includeLive = true } = {}) {
   const keys = [...new Set(PRICE_ITEMS.map((i) => i.sources.alch).filter(Boolean))];
-  const live = keys.filter((k) => !k.startsWith("page:"));
+  const live = includeLive ? keys.filter((k) => !k.startsWith("page:")) : [];
   const pages = skipPages ? [] : keys.filter((k) => k.startsWith("page:"));
+  if (live.length === 0 && pages.length === 0) return {};
 
   const [liveRes, ...pageHtml] = await Promise.all([
-    fetchWithTimeout(`https://alanchand.com/live?k=${encodeURIComponent(live.join(","))}`, { headers: { "User-Agent": UA } }, TIMEOUT_MS).catch(() => null),
+    live.length > 0
+      ? fetchWithTimeout(`https://alanchand.com/live?k=${encodeURIComponent(live.join(","))}`, { headers: { "User-Agent": UA } }, TIMEOUT_MS).catch(() => null)
+      : Promise.resolve(null),
     ...pages.map((k) =>
       fetchWithTimeout(`https://alanchand.com/${k.slice(5)}`, { headers: { "User-Agent": UA } }, TIMEOUT_MS)
         .then((r) => (r.ok ? r.text() : ""))
@@ -308,14 +316,17 @@ function closestCloseBefore(pairs, targetSec) {
   return best;
 }
 
-export async function fetchYahoo(nowMs = Date.now()) {
-  const symbols = [...new Set(PRICE_ITEMS.map((i) => i.sources.yh).filter(Boolean))];
+export async function fetchYahoo(nowMs = Date.now(), { symbols: onlySymbols = null, range = "5d" } = {}) {
+  const allSymbols = [...new Set(PRICE_ITEMS.map((i) => i.sources.yh).filter(Boolean))];
+  const symbols = Array.isArray(onlySymbols) ? onlySymbols.filter((s) => allSymbols.includes(s)) : allSymbols;
+  if (symbols.length === 0) return {};
   const out = {};
   const nowSec = Math.floor(nowMs / 1000);
+  const safeRange = range === "1y" ? "1y" : "5d";
   await Promise.all(
     symbols.map(async (sym) => {
       const res = await fetchWithTimeout(
-        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=1y&interval=1d`,
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${safeRange}&interval=1d`,
         { headers: { "User-Agent": UA } },
         TIMEOUT_MS
       ).catch(() => null);
@@ -423,8 +434,11 @@ export function parseShakhesbanBourse(html) {
 }
 
 export function parseStockAnalysisMcap(html) {
-  const s = String(html || "");
-  if (!s) return null;
+  const raw = String(html || "");
+  if (!raw) return null;
+  const tbStart = raw.indexOf("<tbody");
+  const tbEnd = tbStart >= 0 ? raw.indexOf("</tbody>", tbStart) : -1;
+  const s = tbStart >= 0 && tbEnd > tbStart ? raw.slice(tbStart, tbEnd) : raw;
   const seen = new Set();
   let sum = 0;
   for (const m of s.matchAll(/<a href="\/stocks\/[^"]+">([^<]+)<\/a>[\s\S]*?<td[^>]*>([^<]+)<\/td>[\s\S]*?<td[^>]*>\s*([\d,.]+)\s*([TBMK])\s*<\/td>/g)) {
@@ -448,30 +462,42 @@ async function fetchHtmlText(url) {
   return res.text().catch(() => "");
 }
 
-export async function fetchStockMarketCaps() {
+export async function fetchStockMarketCaps({ tse = true, us = true } = {}) {
+  if (!tse && !us) return {};
   const [tseHtml, spxHtml, ndxHtml, djiHtml] = await Promise.all([
-    fetchHtmlText("https://www.shakhesban.com/"),
-    fetchHtmlText("https://stockanalysis.com/list/sp-500-stocks/"),
-    fetchHtmlText("https://stockanalysis.com/list/nasdaq-100-stocks/"),
-    fetchHtmlText("https://stockanalysis.com/list/dow-jones-stocks/"),
+    tse ? fetchHtmlText("https://www.shakhesban.com/") : Promise.resolve(""),
+    us ? fetchHtmlText("https://stockanalysis.com/list/sp-500-stocks/") : Promise.resolve(""),
+    us ? fetchHtmlText("https://stockanalysis.com/list/nasdaq-100-stocks/") : Promise.resolve(""),
+    us ? fetchHtmlText("https://stockanalysis.com/list/dow-jones-stocks/") : Promise.resolve(""),
   ]);
   return {
-    tedpix: parseShakhesbanBourse(tseHtml),
-    spx: parseStockAnalysisMcap(spxHtml),
-    ndx: parseStockAnalysisMcap(ndxHtml),
-    dji: parseStockAnalysisMcap(djiHtml),
+    tedpix: tse ? parseShakhesbanBourse(tseHtml) : null,
+    spx: us ? parseStockAnalysisMcap(spxHtml) : null,
+    ndx: us ? parseStockAnalysisMcap(ndxHtml) : null,
+    dji: us ? parseStockAnalysisMcap(djiHtml) : null,
   };
 }
 
-export async function fetchAllPriceSources(nowMs = Date.now(), { needStocks = true, needEnergyPages = true } = {}) {
-  const needYahoo = needStocks || needEnergyPages;
+export async function fetchAllPriceSources(nowMs = Date.now(), { needStocks = true, needEnergyPages = true, plan = null, cacheBust = true } = {}) {
+  const usePlan = plan && typeof plan === "object";
+  const wantTgju = usePlan ? Array.isArray(plan.tgjuKeys) && plan.tgjuKeys.length > 0 : true;
+  const wantIsig = usePlan ? plan.isig !== false : true;
+  const wantAlchLive = usePlan ? Boolean(plan.alchLive) : true;
+  const wantAlchPages = usePlan ? Boolean(plan.alchPages) : needEnergyPages;
+  const wantYhSymbols = usePlan ? (plan.yhSymbols || []) : needStocks || needEnergyPages ? null : [];
+  const wantYh = wantYhSymbols === null || wantYhSymbols.length > 0;
+  const yhRange = usePlan ? plan.yhRange || "5d" : "1y";
+  const wantAaa = usePlan ? Boolean(plan.aaa) : needEnergyPages;
+  const wantTseCap = usePlan ? Boolean(plan.tseCap) : needStocks;
+  const wantUsCap = usePlan ? Boolean(plan.usCap) : needStocks;
+
   const [tgju, isig, alch, yh, aaa, stockCaps] = await Promise.all([
-    fetchTgju({ skipIds: !needEnergyPages }),
-    fetchIsig(),
-    fetchAlch({ skipPages: !needEnergyPages }),
-    needYahoo ? fetchYahoo(nowMs) : Promise.resolve({}),
-    needEnergyPages ? fetchAaa() : Promise.resolve({}),
-    needStocks ? fetchStockMarketCaps() : Promise.resolve({}),
+    wantTgju ? fetchTgju({ skipIds: !wantAlchPages, keys: usePlan ? plan.tgjuKeys : null, cacheBust }) : Promise.resolve({}),
+    wantIsig ? fetchIsig() : Promise.resolve({}),
+    wantAlchLive || wantAlchPages ? fetchAlch({ skipPages: !wantAlchPages, live: wantAlchLive }) : Promise.resolve({}),
+    wantYh ? fetchYahoo(nowMs, { symbols: wantYhSymbols, range: yhRange }) : Promise.resolve({}),
+    wantAaa ? fetchAaa() : Promise.resolve({}),
+    wantTseCap || wantUsCap ? fetchStockMarketCaps({ tse: wantTseCap, us: wantUsCap }) : Promise.resolve({}),
   ]);
   if (stockCaps?.tedpix && tgju?.bourse) tgju.bourse.mcap = stockCaps.tedpix;
   const applyMcap = (cap, yhSym, isigKey) => {

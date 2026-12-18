@@ -1,7 +1,7 @@
 import { escapeHtml } from "../../util.js";
 import { makeMessageSpec, replyTextSpec, tableSpec } from "../../platforms/telegram/message.js";
 import { CATEGORY_BY_ID, ITEM_BY_ID, PRICE_CATEGORIES, SOURCES } from "./catalog.js";
-import { PRICE_DIFF_STEPS, deltaFromPct, tehranStamp, validNumber } from "./time.js";
+import { PRICE_DIFF_STEPS, deltaFromPct, validNumber } from "./time.js";
 
 function roundCompact(absVal) {
   return absVal >= 100 || Number.isInteger(absVal)
@@ -150,42 +150,6 @@ export function formatPriceTables(snaps, nowMs, { lang = "fa", showDiffs = false
   }
 
   return specs;
-}
-
-export function buildPriceDashboardPayload(snaps, nowMs, { lang = "en", theme = "dark" } = {}) {
-  const byId = new Map(snaps.map((s) => [s.id, s]));
-  const pickIds = (ids) => ids.map((id) => byId.get(id)).filter((s) => s && validNumber(s.price));
-
-  const formatTile = (s) => ({
-    id: s.id,
-    name: lang === "fa" ? s.fa : s.en,
-    short: s.id.toUpperCase(),
-    price: formatPriceCell(s, lang, { compact: s.price >= 1_000_000 }),
-    exactPrice: formatPriceCell(s, lang, { compact: false }),
-    source: SOURCES[s.source]?.short || s.source || "",
-    d1h: validNumber(s.d1h) ? Number(s.d1h.toFixed(2)) : null,
-    d24h: validNumber(s.d24h) ? Number(s.d24h.toFixed(2)) : null,
-    d7d: validNumber(s.d7d) ? Number(s.d7d.toFixed(2)) : null,
-    d1m: validNumber(s.d1m) ? Number(s.d1m.toFixed(2)) : null,
-    d1y: validNumber(s.d1y) ? Number(s.d1y.toFixed(2)) : null,
-    delta24Text: formatDiffCell(s, "d24h", lang),
-  });
-
-  const sections = [
-    { title: lang === "fa" ? "ارز و یورو" : "Currencies", items: pickIds(["usd", "eur", "gbp", "cny", "nimausd", "sanadusd"]).map(formatTile) },
-    { title: lang === "fa" ? "طلا و سکه" : "Gold & Coins", items: pickIds(["gold18", "gold24", "coin_emami", "coin_bahar", "coin_nim", "coin_rob", "coin_gerami", "oz"]).map(formatTile) },
-    { title: lang === "fa" ? "رمزارز" : "Crypto", items: pickIds(["usdt", "usdc", "btc", "eth", "bnb", "sol"]).map(formatTile) },
-    { title: lang === "fa" ? "نفت و انرژی" : "Energy", items: pickIds(["brent", "wti", "natgas", "us_gas"]).map(formatTile) },
-    { title: lang === "fa" ? "بورس ایران و جهان" : "Stock Markets", items: pickIds(["tedpix", "spx", "ndx", "dji"]).map(formatTile) },
-  ].filter((sec) => sec.items.length > 0);
-
-  return {
-    theme,
-    lang,
-    title: lang === "fa" ? "داشبورد لحظه‌ای بازار" : "Market Pulse Dashboard",
-    subtitle: tehranStamp(nowMs, lang),
-    sections,
-  };
 }
 
 export function formatAlertDuration(elapsedMs) {

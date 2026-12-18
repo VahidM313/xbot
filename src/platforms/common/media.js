@@ -1,6 +1,18 @@
 import { GENERIC_USER_AGENT } from "../../config.js";
 import { discardBody, fetchWithTimeout } from "../../util.js";
 
+const commonSilentCache = new Map();
+
+export function checkSilentVideoCached(url, prober = isSilentVideo) {
+  let check = commonSilentCache.get(url);
+  if (!check) {
+    check = prober(url);
+    commonSilentCache.set(url, check);
+    if (commonSilentCache.size > 300) commonSilentCache.delete(commonSilentCache.keys().next().value);
+  }
+  return check;
+}
+
 export async function readBodyWithLimit(res, maxBytes) {
   if (!res.body) return null;
   const reader = res.body.getReader();
@@ -28,6 +40,30 @@ export async function readBodyWithLimit(res, maxBytes) {
 const SILENT_VIDEO_PROBE_BYTES = 131072;
 const MP4_MAX_SAMPLES = 20000;
 
+const MOOV_TAG = [0x6d, 0x6f, 0x6f, 0x76]; // "moov"
+
+function findTagOffset(buf, tag, start = 0) {
+  const end = buf.length - tag.length;
+  outer: for (let i = start; i <= end; i++) {
+    if (buf[i] !== tag[0]) continue;
+    for (let j = 1; j < tag.length; j++) {
+      if (buf[i + j] !== tag[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function frameHashKey(buf, start, size) {
+  let h = 0x811c9dc5;
+  const end = start + size;
+  for (let i = start; i < end; i++) {
+    h ^= buf[i];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `${size}:${h.toString(36)}`;
+}
+
 export async function isSilentVideo(url) {
   const soundy = (reason) => {
     console.log(`[xbot] silent check ${url.split("?")[0]}: treated as sound (${reason})`);
@@ -45,22 +81,20 @@ export async function isSilentVideo(url) {
     }
     const buf = await readBodyWithLimit(res, SILENT_VIDEO_PROBE_BYTES * 2);
     if (!buf) return soundy(`no body or over ${SILENT_VIDEO_PROBE_BYTES * 2} bytes (HTTP ${res.status})`);
-    const text = new TextDecoder("latin1").decode(buf);
 
-    const moovAt = text.indexOf("moov");
+    const moovAt = findTagOffset(buf, MOOV_TAG, 4);
     if (moovAt < 4) return soundy(`no moov box in ${buf.length} bytes`);
     const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     const moovEnd = moovAt - 4 + view.getUint32(moovAt - 4);
     if (moovEnd > buf.length) return soundy(`moov box ends at ${moovEnd}, past ${buf.length} bytes`);
 
-    const moov = text.slice(moovAt, moovEnd);
-    const handlers = [...moov.matchAll(/hdlr[\s\S]{8}(vide|soun)/g)].map((m) => m[1]);
-    if (!handlers.includes("vide")) return soundy("no video track");
-    if (!handlers.includes("soun")) return true;
+    const tracks = readMp4Tracks(buf, view, moovAt + 4, moovEnd);
+    const hasVideo = tracks.some((t) => t.handler === "vide");
+    if (!hasVideo) return soundy("no video track");
+    const soundTracks = tracks.filter((t) => t.handler === "soun");
+    if (soundTracks.length === 0) return true;
 
-    const soundTracks = readMp4Tracks(buf, view, moovAt + 4, moovEnd).filter((t) => t.handler === "soun");
-    if (soundTracks.length === 0) return soundy("sound track not readable");
-    const results = soundTracks.map((t) => soundTrackFrames(text, t));
+    const results = soundTracks.map((t) => soundTrackFrames(buf, t));
     if (results.every((r) => r.checked >= 10 && r.distinct <= 3)) return true;
     return soundy(results.map((r) => `${r.distinct} different of ${r.checked} sound frames`).join(", "));
   } catch (err) {
@@ -123,7 +157,7 @@ function readMp4Tracks(buf, view, start, end) {
   return tracks;
 }
 
-function soundTrackFrames(text, track) {
+function soundTrackFrames(buf, track) {
   const distinct = new Set();
   let checked = 0;
   let sample = 0;
@@ -135,8 +169,8 @@ function soundTrackFrames(text, track) {
     let at = track.chunkOffsets[chunk];
     for (let k = 0; k < perChunk && sample < track.sizes.length; k++, sample++) {
       const size = track.sizes[sample];
-      if (at + size <= text.length) {
-        distinct.add(text.slice(at, at + size));
+      if (at >= 0 && at + size <= buf.length) {
+        distinct.add(frameHashKey(buf, at, size));
         checked++;
         if (distinct.size > 3) return { checked, distinct: distinct.size };
       }

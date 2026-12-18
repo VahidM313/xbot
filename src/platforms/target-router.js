@@ -54,18 +54,36 @@ export async function processTargets(env, dest, targets, { replyTo = null, up = 
   const topFor = targets.find((t) => t.platform === "x");
   const topCount = typeof top === "number" ? top : top ? 5 : 0;
 
-  for (const target of targets) {
+  const resolveTarget = async (target) => {
     try {
       if (target.platform === "x") {
-        const resolved = await resolveX(target, { up, top: target === topFor ? topCount : 0 });
+        return { target, resolved: await resolveX(target, { up, top: target === topFor ? topCount : 0 }) };
+      }
+      if (target.platform === "instagram") {
+        return { target, resolved: await resolveInstagram(env, target) };
+      }
+      if (target.platform === "reddit") {
+        return { target, resolved: await resolveReddit(env, target) };
+      }
+      return { target, resolved: null };
+    } catch (err) {
+      return { target, error: err };
+    }
+  };
+
+  // Resolve concurrently (capped by natural target count <= 5), send in original order.
+  const resolvedList = await Promise.all(targets.map(resolveTarget));
+  for (const entry of resolvedList) {
+    const { target, resolved, error } = entry;
+    try {
+      if (error) throw error;
+      if (target.platform === "x") {
         const id = await presentX(env, dest, replyParams, resolved, { userMessageId: replyTo });
         if (id) sentIds.push(id);
       } else if (target.platform === "instagram") {
-        const resolved = await resolveInstagram(env, target);
         const id = await presentInstagram(env, dest, replyParams, resolved, { userMessageId: replyTo, noblur });
         if (id) sentIds.push(id);
       } else if (target.platform === "reddit") {
-        const resolved = await resolveReddit(env, target);
         const id = await presentReddit(env, dest, replyParams, resolved, { userMessageId: replyTo, noblur });
         if (id) sentIds.push(id);
       }
@@ -98,10 +116,18 @@ export async function processImgTargets(env, dest, targets, args = [], { replyTo
     return sendMessageSpec(env, dest, noticeSpec("X Image", error || "nothing fetched from FixupX for this link.", { replyTo }));
   }
 
+  const renderedList = [];
+  const CARD_CONCURRENCY = 3;
+  for (let i = 0; i < cards.length; i += CARD_CONCURRENCY) {
+    const batch = cards.slice(i, i + CARD_CONCURRENCY);
+    const out = await Promise.all(
+      batch.map((card) => renderCardBytes({ card }, { renderUrl: env?.RENDER_URL, renderSecret: env?.RENDER_SECRET }))
+    );
+    renderedList.push(...out);
+  }
   const images = [];
   let renderError = null;
-  for (const card of cards) {
-    const rendered = await renderCardBytes({ card }, { renderUrl: env?.RENDER_URL, renderSecret: env?.RENDER_SECRET });
+  for (const rendered of renderedList) {
     if (rendered.bytes) images.push({ bytes: rendered.bytes, type: rendered.type });
     else renderError = rendered.error;
   }

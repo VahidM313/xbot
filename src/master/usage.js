@@ -175,12 +175,20 @@ function formatCfLines(cf) {
 }
 
 async function dbRowCount(env) {
-  try {
-    const row = await env?.DB?.prepare("SELECT COUNT(*) AS n FROM state").first();
-    return Number(row?.n || 0);
-  } catch {
-    return null;
+  if (!env?.DB?.prepare) return null;
+  const tables = ["state", "track_seen", "track_liked", "price_history"];
+  let total = 0;
+  let sawAny = false;
+  for (const t of tables) {
+    try {
+      const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${t}`).first();
+      total += Number(row?.n || 0);
+      sawAny = true;
+    } catch {
+      // Table may not exist yet on a fresh or legacy DB.
+    }
   }
+  return sawAny ? total : null;
 }
 
 export async function handleStatusCommand(env, message, nowMs = Date.now()) {

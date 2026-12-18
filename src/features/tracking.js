@@ -1,11 +1,12 @@
 import { MAX_TARGETS_PER_MESSAGE } from "../config.js";
 import { channelSignature, favOf, modeFor, postKinds, typesMatch } from "../data/follow-service.js";
 import { chatRepo, isOwner, trackRepo } from "../data/repos.js";
+import { stateGetJson, statePutJson } from "../data/store.js";
 import { offload, offloadAvailable, renderCardBytes } from "../slave/client.js";
 import { buildReplyParameters, recordSentMessages, tgCall } from "../platforms/telegram/client.js";
 import { sendImages } from "../platforms/telegram/media-send.js";
 import { presentX } from "../platforms/telegram/presenters/x.js";
-import { compareIds, fetchOwnPosts, isReplyToOther, snowflakeIdAt, snowflakeTimeS } from "../platforms/x/feed.js";
+import { compareIds, exportUserIds, fetchOwnPosts, isReplyToOther, seedUserIds, snowflakeIdAt, snowflakeTimeS } from "../platforms/x/feed.js";
 import { fetchThread, repliedToId } from "../platforms/x/fetch.js";
 import { seedSilentChecks } from "../platforms/x/media.js";
 import { resolveX, resolveXCards } from "../platforms/x/service.js";
@@ -16,7 +17,24 @@ const FEED_CONCURRENCY = 4;
 const TRACK_MAX_POST_AGE_S = 24 * 3600;
 const TRACK_SETTLE_S = 120;
 const TIER_KEY = "#tier";
+const UIDS_STATE_KEY = "track:uids";
+const REVIEW_TOKEN_PREFIX = "rev:";
+const REVIEW_TOKEN_TTL_S = 7 * 86400;
+const TG_CALLBACK_DATA_MAX_BYTES = 64;
 const chatUsernameCache = new Map();
+const textEncoder = new TextEncoder();
+
+export async function buildApproveCallbackData(env, { listName, handle, postId, dest }) {
+  const direct = `tr:ok:${listName}:${handle}:${postId}:${dest}`;
+  if (textEncoder.encode(direct).byteLength <= TG_CALLBACK_DATA_MAX_BYTES) return direct;
+  const token = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 6)}`;
+  await statePutJson(env, `${REVIEW_TOKEN_PREFIX}${token}`, { listName, handle, postId, dest }, { ttl: REVIEW_TOKEN_TTL_S }).catch(() => {});
+  return `tr:t:${token}`;
+}
+
+export function createDeliveryCache() {
+  return { cards: new Map(), images: new Map(), resolved: new Map() };
+}
 
 export async function resolveChannelSignature(env, list, dest = null) {
   const direct = channelSignature(list, dest);
@@ -40,16 +58,24 @@ export function activityTier(lastPostAtS, nowS = Math.floor(Date.now() / 1000)) 
   return 30;
 }
 
-export async function deliverTrackedPost(env, dest, { postId, handle, channel = null, mode = "msg", theme = "dark", labelPrefix = "", replyParams = null, replyMarkup = null, allowReply = true } = {}) {
+export async function deliverTrackedPost(env, dest, { postId, handle, channel = null, mode = "msg", theme = "dark", labelPrefix = "", replyParams = null, replyMarkup = null, allowReply = true, cache = null } = {}) {
   const target = parseXTarget(`https://x.com/${handle || "i"}/status/${postId}`);
   if (mode === "img") {
-    const resolvedCards = await resolveXCards(target, { theme, up: true, top: 0 });
+    const cardKey = `${postId}:${theme}`;
+    let resolvedCards = cache?.cards.get(cardKey);
+    if (!resolvedCards) {
+      resolvedCards = await resolveXCards(target, { theme, up: true, top: 0 });
+      if (cache && resolvedCards) cache.cards.set(cardKey, resolvedCards);
+    }
     if (!allowReply && resolvedCards?.isReply) return null;
-    const { cards } = resolvedCards;
-    const images = [];
-    for (const card of cards || []) {
-      const rendered = await renderCardBytes({ card }, { renderUrl: env?.RENDER_URL, renderSecret: env?.RENDER_SECRET });
-      if (rendered.bytes) images.push({ bytes: rendered.bytes, type: rendered.type });
+    let images = cache?.images.get(cardKey);
+    if (!images) {
+      images = [];
+      for (const card of resolvedCards?.cards || []) {
+        const rendered = await renderCardBytes({ card }, { renderUrl: env?.RENDER_URL, renderSecret: env?.RENDER_SECRET });
+        if (rendered.bytes) images.push({ bytes: rendered.bytes, type: rendered.type });
+      }
+      if (cache && images.length > 0) cache.images.set(cardKey, images);
     }
     if (images.length > 0) {
       const sig = channel?.signature && /^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(channel.signature)
@@ -68,7 +94,12 @@ export async function deliverTrackedPost(env, dest, { postId, handle, channel = 
     }
   }
 
-  const resolved = await resolveX(target, { up: true });
+  const resolvedKey = String(postId);
+  let resolved = cache?.resolved.get(resolvedKey);
+  if (!resolved) {
+    resolved = await resolveX(target, { up: true });
+    if (cache && resolved) cache.resolved.set(resolvedKey, resolved);
+  }
   if (!resolved) return null;
   if (!allowReply && resolved.kind === "post" && resolved.isReply) return null;
   return presentX(env, dest, replyParams, resolved, { labelPrefix, channel, replyMarkup });
@@ -86,14 +117,21 @@ function postTimeS(post) {
 }
 
 export async function seedFollowTracking(env, keyPrefix, handles, nowMs = Date.now()) {
+  return seedFollowTrackingBatch(env, [keyPrefix], handles, nowMs);
+}
+
+export async function seedFollowTrackingBatch(env, keyPrefixes, handles, nowMs = Date.now()) {
+  const prefixes = [...new Set((keyPrefixes || []).filter(Boolean))];
   const list = [...new Set((handles || []).map(normalizeXHandle).filter(Boolean))];
-  if (!list.length) return;
+  if (!prefixes.length || !list.length) return;
   const seen = await trackRepo.loadTrackSeen(env);
   const floorId = snowflakeIdAt(nowMs);
-  for (const h of list) {
-    const key = `${keyPrefix}:${h}`;
-    seen[key] = floorId;
-    seen[`${key}#since`] = floorId;
+  for (const prefix of prefixes) {
+    for (const h of list) {
+      const key = `${prefix}:${h}`;
+      seen[key] = floorId;
+      seen[`${key}#since`] = floorId;
+    }
   }
   await trackRepo.saveTrackSeen(env, seen);
 }
@@ -106,32 +144,44 @@ export function postMatchesEntity(entity, handle, post, isThread = false) {
   return { matched: true, kinds, threshold: favOf(entity, handle).threshold(kinds) };
 }
 
+const OFFLOAD_FEED_CHUNK = 50;
+
 async function fetchFeedsBatch(handleSpecs, seenByHandle = {}) {
   const results = new Map();
   if (handleSpecs.length === 0) return results;
 
-  if (offloadAvailable() && handleSpecs.length <= 50) {
-    const req = handleSpecs.map(({ handle, withReplies }) => ({
-      handle,
-      withReplies: Boolean(withReplies),
-      since: seenByHandle[handle] || "0",
-    }));
-    const out = await offload("feeds", { feeds: req, maxAgeS: TRACK_MAX_POST_AGE_S }, 25_000);
-    if (out.ok && Array.isArray(out.result?.feeds)) {
-      if (out.result.silent) seedSilentChecks(out.result.silent);
-      const missing = [];
-      handleSpecs.forEach((spec, i) => {
-        const entry = out.result.feeds[i];
-        if (entry?.posts) results.set(spec.handle, entry.posts);
-        else missing.push(spec);
-      });
-      if (missing.length === 0) return results;
-      handleSpecs = missing;
+  let remaining = handleSpecs;
+  if (offloadAvailable()) {
+    const missing = [];
+    for (let start = 0; start < handleSpecs.length; start += OFFLOAD_FEED_CHUNK) {
+      const chunk = handleSpecs.slice(start, start + OFFLOAD_FEED_CHUNK);
+      const req = chunk.map(({ handle, withReplies }) => ({
+        handle,
+        withReplies: Boolean(withReplies),
+        since: seenByHandle[handle] || "0",
+      }));
+      const out = await offload("feeds", { feeds: req, maxAgeS: TRACK_MAX_POST_AGE_S }, 25_000);
+      if (out.ok && Array.isArray(out.result?.feeds)) {
+        if (out.result.silent) seedSilentChecks(out.result.silent);
+        chunk.forEach((spec, i) => {
+          const entry = out.result.feeds[i];
+          if (entry?.posts) results.set(spec.handle, entry.posts);
+          else missing.push(spec);
+        });
+      } else {
+        missing.push(...chunk);
+        if (!offloadAvailable()) {
+          missing.push(...handleSpecs.slice(start + OFFLOAD_FEED_CHUNK));
+          break;
+        }
+      }
     }
+    if (missing.length === 0) return results;
+    remaining = missing;
   }
 
-  for (let i = 0; i < handleSpecs.length; i += FEED_CONCURRENCY) {
-    const slice = handleSpecs.slice(i, i + FEED_CONCURRENCY);
+  for (let i = 0; i < remaining.length; i += FEED_CONCURRENCY) {
+    const slice = remaining.slice(i, i + FEED_CONCURRENCY);
     const settled = await Promise.all(
       slice.map(async ({ handle, withReplies }) => {
         try {
@@ -152,24 +202,22 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
   const nowS = Math.floor(nowMs / 1000);
   const minute = Math.floor(nowMs / 60_000);
   const floorId = snowflakeIdAt(nowMs);
-  const [track, seen, liked] = await Promise.all([
+  const [track, seen] = await Promise.all([
     trackRepo.loadTrackConfig(env),
     trackRepo.loadTrackSeen(env),
-    trackRepo.loadTrackLiked(env),
   ]);
 
   const targets = [];
   for (const [name, list] of Object.entries(track.lists || {})) {
     if (listNames && !listNames.includes(name)) continue;
     for (const dest of list.channels || []) {
-      const signature = await resolveChannelSignature(env, list, dest);
       targets.push({
         key: `list:${name}:${dest}`,
         listName: name,
         dest,
         entity: list,
         reviewChat: list.prev && track.review?.chat_id ? track.review : null,
-        channel: { stats: list.stats, signature },
+        channel: { stats: list.stats, signature: "" },
       });
     }
   }
@@ -196,6 +244,23 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
   }
 
   if (handleReplyMap.size === 0) return { targets: targets.length, sent: 0, updated: 0 };
+
+  // Only load liked map, missing persisted user IDs, and resolve channel signatures when at least one handle is due.
+  const currentUids = exportUserIds();
+  const needUidSeed = [...handleReplyMap.keys()].some((h) => !currentUids[h]);
+  const [liked, storedUids] = await Promise.all([
+    trackRepo.loadTrackLiked(env),
+    needUidSeed ? stateGetJson(env, UIDS_STATE_KEY).catch(() => null) : Promise.resolve(null),
+  ]);
+  if (storedUids && typeof storedUids === "object") seedUserIds(storedUids);
+  const uidCountBefore = Object.keys(exportUserIds()).length;
+  const sigCache = new Map();
+  const signatureFor = async (t) => {
+    if (!t.listName) return "";
+    const k = `${t.listName}:${t.dest}`;
+    if (!sigCache.has(k)) sigCache.set(k, await resolveChannelSignature(env, t.entity, t.dest));
+    return sigCache.get(k);
+  };
 
   const handleSpecs = [...handleReplyMap.entries()].map(([handle, withReplies]) => ({ handle, withReplies }));
   const newestSeenByHandle = {};
@@ -225,6 +290,16 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
     }
   }
 
+  const sortedFeedCache = new Map();
+  const threadFlagCache = new Map();
+  const deliveryCache = createDeliveryCache();
+  const sortedFeedFor = (handle, feed) => {
+    if (!sortedFeedCache.has(handle)) {
+      sortedFeedCache.set(handle, [...feed].sort((a, b) => compareIds(a.id, b.id)));
+    }
+    return sortedFeedCache.get(handle);
+  };
+
   for (const t of targets) {
     for (const rawHandle of Object.keys(t.entity.users || {})) {
       const handle = normalizeXHandle(rawHandle);
@@ -234,7 +309,7 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
       const lastSeen = seen[seenKey] || "";
 
       if (!lastSeen) {
-        const newestInFeed = feed?.length ? [...feed].sort((a, b) => compareIds(a.id, b.id)).at(-1).id : "0";
+        const newestInFeed = feed?.length ? sortedFeedFor(handle, feed).at(-1).id : "0";
         seen[seenKey] = compareIds(newestInFeed, floorId) > 0 ? newestInFeed : floorId;
         seen[`${seenKey}#since`] = seen[seenKey];
         seenChanged = true;
@@ -243,7 +318,7 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
 
       if (!feed || feed.length === 0) continue;
 
-      const sorted = [...feed].sort((a, b) => compareIds(a.id, b.id));
+      const sorted = sortedFeedFor(handle, feed);
       const sinceFloor = seen[`${seenKey}#since`] || "";
       const recentWindow = sorted.filter((p) => {
         const ts = postTimeS(p);
@@ -264,11 +339,17 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
           }
           continue;
         }
+        const likedKey = `${seenKey}:${post.id}`;
+        if (liked[likedKey]) continue;
+
         const isThreadFollow = (t.entity.users[handle] || []).includes("trd");
         let isThread = false;
         if (isThreadFollow && !repliedToId(post)) {
-          const th = await fetchThread(post.id).catch(() => []);
-          isThread = th.length > 1;
+          if (!threadFlagCache.has(post.id)) {
+            const th = await fetchThread(post.id).catch(() => []);
+            threadFlagCache.set(post.id, th.length > 1);
+          }
+          isThread = threadFlagCache.get(post.id);
         }
         const match = postMatchesEntity(t.entity, handle, post, isThread);
         if (!match) {
@@ -284,31 +365,30 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
           continue;
         }
 
-        const likedKey = `${seenKey}:${post.id}`;
-        if (liked[likedKey]) continue;
-
         const { mode, theme } = modeFor(t.entity, handle, match.kinds);
         const dest = t.reviewChat ? t.reviewChat : t.dest;
         const replyMarkup = t.reviewChat
           ? {
               inline_keyboard: [[
-                { text: "Approve", callback_data: `tr:ok:${t.listName}:${handle}:${post.id}:${t.dest}` },
+                { text: "Approve", callback_data: await buildApproveCallbackData(env, { listName: t.listName, handle, postId: post.id, dest: t.dest }) },
                 { text: "Skip", callback_data: `tr:no:${post.id}` },
               ]],
             }
           : null;
 
+        const channelInfo = t.channel ? { stats: t.channel.stats, signature: await signatureFor(t) } : null;
         const destChatId = typeof dest === "object" ? dest.chat_id : dest;
         let id = null;
         const sentIds = await recordSentMessages(destChatId, async () => {
           id = await deliverTrackedPost(env, dest, {
             postId: post.id,
             handle,
-            channel: t.channel,
+            channel: channelInfo,
             mode,
             theme,
             replyMarkup,
             allowReply: (t.entity.users[handle] || []).includes("rep"),
+            cache: deliveryCache,
           });
         });
         if (!t.listName && sentIds.length) {
@@ -329,15 +409,21 @@ export async function runTrackingCycle(env, { listNames = null, chatIds = null, 
   }
 
   seen[TIER_KEY] = tiers;
-  if (seenChanged) await trackRepo.saveTrackSeen(env, seen);
+  let seenWrites = 0;
+  let likedWrites = 0;
+  if (seenChanged) seenWrites = (await trackRepo.saveTrackSeen(env, seen)) || 0;
   if (likedChanged) {
     // Prune liked entries older than 48h
     for (const [k, ts] of Object.entries(liked)) {
       if (typeof ts === "number" && nowS - ts > 2 * 86400) delete liked[k];
     }
-    await trackRepo.saveTrackLiked(env, liked);
+    likedWrites = (await trackRepo.saveTrackLiked(env, liked)) || 0;
   }
-  return { targets: targets.length, sent, updated: seenChanged ? 1 : 0 };
+  const nextUids = exportUserIds();
+  if (Object.keys(nextUids).length > uidCountBefore) {
+    await statePutJson(env, UIDS_STATE_KEY, nextUids).catch(() => {});
+  }
+  return { targets: targets.length, sent, updated: seenChanged ? 1 : 0, dueHandles: handleSpecs.length, seenWrites, likedWrites };
 }
 
 export async function handleTrackCallback(env, cq) {
@@ -356,9 +442,20 @@ export async function handleTrackCallback(env, cq) {
     return true;
   }
 
-  if (action === "ok" && parts.length >= 6) {
+  let approval = null;
+  if (action === "t" && parts[2]) {
+    approval = await stateGetJson(env, `${REVIEW_TOKEN_PREFIX}${parts[2]}`).catch(() => null);
+    if (!approval?.postId || !approval?.dest) {
+      await tgCall(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cq.id, text: "Approval expired." });
+      return true;
+    }
+  } else if (action === "ok" && parts.length >= 6) {
     const [, , listName, handle, postId, ...destParts] = parts;
-    const chDest = destParts.join(":");
+    approval = { listName, handle, postId, dest: destParts.join(":") };
+  }
+
+  if (approval) {
+    const { listName, handle, postId, dest: chDest } = approval;
     const track = await trackRepo.loadTrackConfig(env);
     const list = track.lists?.[listName];
     const signature = list ? await resolveChannelSignature(env, list, chDest) : "";
@@ -381,11 +478,11 @@ export async function handleTrackCallback(env, cq) {
   return false;
 }
 
-export async function runLatestFromChannelList(env, name, dest, { count = 1, replyTo = null } = {}) {
+export async function fetchLatestCandidates(env, name, { count = 1 } = {}) {
   const track = await trackRepo.loadTrackConfig(env);
   const list = track.lists?.[name];
   const handles = Object.keys(list?.users || {});
-  if (handles.length === 0) return { count: 0, sent: 0 };
+  if (handles.length === 0) return { list: null, count: 0, slice: [] };
 
   const handleSpecs = handles.map((h) => ({ handle: h, withReplies: (list.users[h] || []).includes("rep") }));
   const feeds = await fetchFeedsBatch(handleSpecs);
@@ -398,10 +495,15 @@ export async function runLatestFromChannelList(env, name, dest, { count = 1, rep
     }
   }
   candidates.sort((a, b) => compareIds(b.post.id, a.post.id));
-  const slice = candidates.slice(0, Math.max(1, Math.min(count, 5)));
+  return { list, count: candidates.length, slice: candidates.slice(0, Math.max(1, Math.min(count, 5))) };
+}
+
+export async function runLatestFromChannelList(env, name, dest, { count = 1, replyTo = null, preloaded = null } = {}) {
+  const { list, count: total, slice } = preloaded || (await fetchLatestCandidates(env, name, { count }));
+  if (!list || slice.length === 0) return { count: total, sent: 0 };
   let sent = 0;
 
-  const signature = await resolveChannelSignature(env, list);
+  const signature = await resolveChannelSignature(env, list, dest);
   for (const item of slice) {
     const { mode, theme } = modeFor(list, item.handle, item.kinds);
     const id = await deliverTrackedPost(env, dest, {
@@ -415,5 +517,5 @@ export async function runLatestFromChannelList(env, name, dest, { count = 1, rep
     });
     if (id) sent++;
   }
-  return { count: candidates.length, sent };
+  return { count: total, sent };
 }

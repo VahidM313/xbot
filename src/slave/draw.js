@@ -55,19 +55,75 @@ const LAST_FONTS = [
 ];
 let registered = null;
 
+const CORE_FONTS = new Set(["Inter", "Vazirmatn", "NotoColorEmoji"]);
+const SCRIPT_FONT_TESTS = [
+  ["NotoSansHebrew", /[\u0590-\u05FF]/],
+  ["NotoSansDevanagari", /[\u0900-\u097F]/],
+  ["NotoSansBengali", /[\u0980-\u09FF]/],
+  ["NotoSansGurmukhi", /[\u0A00-\u0A7F]/],
+  ["NotoSansGujarati", /[\u0A80-\u0AFF]/],
+  ["NotoSansTamil", /[\u0B80-\u0BFF]/],
+  ["NotoSansTelugu", /[\u0C00-\u0C7F]/],
+  ["NotoSansKannada", /[\u0C80-\u0CFF]/],
+  ["NotoSansMalayalam", /[\u0D00-\u0D7F]/],
+  ["NotoSansSinhala", /[\u0D80-\u0DFF]/],
+  ["NotoSansThai", /[\u0E00-\u0E7F]/],
+  ["NotoSansLao", /[\u0E80-\u0EFF]/],
+  ["NotoSansMyanmar", /[\u1000-\u109F]/],
+  ["NotoSansGeorgian", /[\u10A0-\u10FF]/],
+  ["NotoSansArmenian", /[\u0530-\u058F]/],
+  ["NotoSansEthiopic", /[\u1200-\u137F]/],
+  ["NotoSansKhmer", /[\u1780-\u17FF]/],
+  ["NotoSans", /[\u0100-\u024F\u0370-\u052F\u1E00-\u1EFF]/],
+];
+const CJK_RE = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\u3040-\u30FF]/;
+const SYMBOL_RE = /[\u2100-\u2BFF]/;
+const FONT_SPEC_MAP = new Map(
+  [...TEXT_FONTS, ...Object.values(CJK_FONTS).map((f) => [f, "otf", true]), ...LAST_FONTS].map((spec) => [spec[0], spec])
+);
+
 const alias = (name, bold) => `XBot${name}${bold ? "Bold" : ""}`;
 
-function registerFonts() {
-  if (registered) return;
-  registered = new Set();
-  const all = [...TEXT_FONTS, ...Object.values(CJK_FONTS).map((f) => [f, "otf", true]), ...LAST_FONTS];
-  for (const [name, ext, hasBold] of all) {
-    for (const bold of hasBold ? [false, true] : [false]) {
-      const file = name === "NotoColorEmoji" ? "NotoColorEmoji.ttf" : `${name}-${bold ? "Bold" : "Regular"}.${ext}`;
-      if (GlobalFonts.registerFromPath(path.join(FONT_DIR, file), alias(name, bold))) registered.add(alias(name, bold));
+function registerFontSpec(name) {
+  const spec = FONT_SPEC_MAP.get(name);
+  if (!spec) return false;
+  const [, ext, hasBold] = spec;
+  let changed = false;
+  for (const bold of hasBold ? [false, true] : [false]) {
+    const key = alias(name, bold);
+    if (registered.has(key)) continue;
+    const file = name === "NotoColorEmoji" ? "NotoColorEmoji.ttf" : `${name}-${bold ? "Bold" : "Regular"}.${ext}`;
+    if (GlobalFonts.registerFromPath(path.join(FONT_DIR, file), key)) {
+      registered.add(key);
+      changed = true;
     }
   }
-  if (!registered.has(alias("Inter", false))) throw new Error("the fonts didn't load");
+  return changed;
+}
+
+function registerFonts(sampleText = "") {
+  if (!registered) {
+    registered = new Set();
+    for (const name of CORE_FONTS) registerFontSpec(name);
+    if (!registered.has(alias("Inter", false))) throw new Error("the fonts didn't load");
+  }
+  if (!sampleText) return;
+  let changed = false;
+  for (const [name, re] of SCRIPT_FONT_TESTS) {
+    if (!registered.has(alias(name, false)) && re.test(sampleText)) {
+      if (registerFontSpec(name)) changed = true;
+    }
+  }
+  if (CJK_RE.test(sampleText)) {
+    for (const k of cjkOrder) {
+      if (!registered.has(alias(CJK_FONTS[k], false)) && registerFontSpec(CJK_FONTS[k])) changed = true;
+    }
+  }
+  if (SYMBOL_RE.test(sampleText)) {
+    if (!registered.has(alias("NotoSansSymbols2", false)) && registerFontSpec("NotoSansSymbols2")) changed = true;
+    if (!registered.has(alias("NotoSansMath", false)) && registerFontSpec("NotoSansMath")) changed = true;
+  }
+  if (changed) fontStringCache.clear();
 }
 
 // The order of the Chinese/Japanese/Korean fonts for the card's language.
@@ -79,13 +135,21 @@ function setCjkOrder(lang) {
   cjkOrder = [first, ...["ja", "sc", "tc", "ko"].filter((k) => k !== first)];
 }
 
+const fontStringCache = new Map();
+
 // The font list for ctx.font: bold files where there are some, else the regular ones.
 function font(size, bold = false) {
+  const key = `${cjkOrder[0]}:${size}:${bold ? 1 : 0}`;
+  let cached = fontStringCache.get(key);
+  if (cached) return cached;
   const names = [...TEXT_FONTS.map(([n]) => n), ...cjkOrder.map((k) => CJK_FONTS[k]), ...LAST_FONTS.map(([n]) => n)];
   const families = names
     .map((n) => (bold && registered.has(alias(n, true)) ? alias(n, true) : alias(n, false)))
     .filter((a) => registered.has(a));
-  return `${size}px ${families.join(", ")}`;
+  cached = `${size}px ${families.join(", ")}`;
+  if (fontStringCache.size > 128) fontStringCache.delete(fontStringCache.keys().next().value);
+  fontStringCache.set(key, cached);
+  return cached;
 }
 
 /* ---------- Direction ---------- */
@@ -768,14 +832,31 @@ function urlsOf(post, out = new Set()) {
   return out;
 }
 
+const IMAGE_CACHE_MAX = 80;
+const imageCache = new Map();
+
+function rememberImage(url, img) {
+  imageCache.delete(url);
+  imageCache.set(url, img);
+  if (imageCache.size > IMAGE_CACHE_MAX) imageCache.delete(imageCache.keys().next().value);
+}
+
 async function loadImages(urls) {
   const images = new Map();
   await Promise.all(
     [...urls].map(async (url) => {
+      if (imageCache.has(url)) {
+        const hit = imageCache.get(url);
+        rememberImage(url, hit);
+        images.set(url, hit);
+        return;
+      }
       try {
         const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
         if (!res.ok) return;
-        images.set(url, await loadImage(Buffer.from(await res.arrayBuffer())));
+        const img = await loadImage(Buffer.from(await res.arrayBuffer()));
+        rememberImage(url, img);
+        images.set(url, img);
       } catch {
         // drawn as an empty tile
       }
@@ -787,8 +868,8 @@ async function loadImages(urls) {
 /* ---------- The picture ---------- */
 
 export async function drawCard(card) {
-  registerFonts();
   setCjkOrder(card?.lang);
+  registerFonts(JSON.stringify(card));
   const clean = (list) => (Array.isArray(list) ? list.filter(Boolean) : []);
   const parts = { above: clean(card?.above), posts: clean(card?.posts), replies: clean(card?.replies) };
   const posts = [...parts.above, ...parts.posts, ...parts.replies];
@@ -807,150 +888,6 @@ export async function drawCard(card) {
   ctx.fillRect(0, 0, WIDTH, height);
   layout.draw(ctx, 0, 0);
   drawXLogo(ctx, env, layout.logoTop);
-  return canvas;
-}
-
-export async function drawPriceDashboard(dashboard) {
-  registerFonts();
-  const t = THEMES[dashboard?.theme] || THEMES.dark;
-  const rtl = dashboard?.lang === "fa";
-  const sections = Array.isArray(dashboard?.sections) ? dashboard.sections : [];
-  const W = 820;
-  const P = 24;
-  const GAP = 12;
-  const COLS = 2;
-  const CARD_W = (W - P * 2 - GAP) / COLS;
-  const CARD_H = 108;
-  const HEADER_H = 68;
-  const SEC_HEAD_H = 34;
-
-  let totalH = P + HEADER_H;
-  for (const sec of sections) {
-    const rows = Math.ceil((sec.items?.length || 0) / COLS);
-    if (rows === 0) continue;
-    totalH += SEC_HEAD_H + rows * CARD_H + Math.max(0, rows - 1) * GAP + 18;
-  }
-  totalH += 26;
-
-  const canvas = createCanvas(W * SCALE, totalH * SCALE);
-  const ctx = canvas.getContext("2d");
-  ctx.scale(SCALE, SCALE);
-
-  ctx.fillStyle = t.bg;
-  ctx.fillRect(0, 0, W, totalH);
-
-  const bar = ctx.createLinearGradient(0, 0, W, 0);
-  bar.addColorStop(0, "#1d9bf0");
-  bar.addColorStop(0.5, "#10b981");
-  bar.addColorStop(1, "#f59e0b");
-  ctx.fillStyle = bar;
-  ctx.fillRect(0, 0, W, 4);
-
-  ctx.fillStyle = t.text;
-  ctx.font = font(22, true);
-  ctx.textBaseline = "top";
-  ctx.textAlign = rtl ? "right" : "left";
-  ctx.fillText(String(dashboard?.title || "Market Dashboard"), rtl ? W - P : P, P + 4, W - P * 2);
-
-  ctx.fillStyle = t.muted;
-  ctx.font = font(13, false);
-  ctx.fillText(String(dashboard?.subtitle || ""), rtl ? W - P : P, P + 34, W - P * 2);
-
-  const drawRoundedRect = (x, y, w, h, r) => {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h - r);
-    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    ctx.lineTo(x + r, y + h);
-    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-    ctx.lineTo(x, y + r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.closePath();
-  };
-
-  const fmtPct = (v) => (typeof v === "number" && Number.isFinite(v) ? `${v >= 0 ? "+" : ""}${v.toFixed(1)}%` : "-");
-
-  let y = P + HEADER_H;
-  for (const sec of sections) {
-    const items = sec.items || [];
-    if (items.length === 0) continue;
-
-    ctx.textAlign = rtl ? "right" : "left";
-    ctx.fillStyle = t.muted;
-    ctx.font = font(13, true);
-    ctx.fillText(String(sec.title || "").toUpperCase(), rtl ? W - P : P, y + 6, W - P * 2);
-    y += SEC_HEAD_H;
-
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      const col = i % COLS;
-      const row = Math.floor(i / COLS);
-      const cx = P + col * (CARD_W + GAP);
-      const cy = y + row * (CARD_H + GAP);
-
-      drawRoundedRect(cx, cy, CARD_W, CARD_H, 12);
-      ctx.fillStyle = t.tile;
-      ctx.fill();
-      ctx.strokeStyle = t.border;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      const src = String(item.source || "");
-      ctx.font = font(11, false);
-      const sw = src ? ctx.measureText(src).width + 12 : 0;
-      if (src) {
-        const sx = rtl ? cx + 12 : cx + CARD_W - sw - 12;
-        drawRoundedRect(sx, cy + 11, sw, 19, 6);
-        ctx.fillStyle = t.border;
-        ctx.fill();
-        ctx.textAlign = "left";
-        ctx.fillStyle = t.muted;
-        ctx.fillText(src, sx + 6, cy + 13);
-      }
-
-      ctx.textAlign = rtl ? "right" : "left";
-      ctx.fillStyle = t.text;
-      ctx.font = font(14, true);
-      const maxTitleW = CARD_W - sw - 36;
-      ctx.fillText(String(item.name || item.short || ""), rtl ? cx + CARD_W - 14 : cx + 14, cy + 12, maxTitleW);
-
-      const d24 = item.d24h;
-      const has24 = typeof d24 === "number" && Number.isFinite(d24);
-      const badgeColor = !has24 ? t.muted : d24 > 0 ? "#10b981" : d24 < 0 ? "#ef4444" : t.muted;
-      const badgeText = item.delta24Text && item.delta24Text !== "-" ? item.delta24Text : has24 ? fmtPct(d24) : "—";
-      ctx.font = font(11, true);
-      const bw = Math.min(130, Math.max(54, ctx.measureText(badgeText).width + 14));
-      const bx = rtl ? cx + 12 : cx + CARD_W - bw - 12;
-      drawRoundedRect(bx, cy + 40, bw, 22, 6);
-      ctx.fillStyle = !has24 ? t.border : d24 > 0 ? "rgba(16,185,129,0.16)" : d24 < 0 ? "rgba(239,68,68,0.16)" : t.border;
-      ctx.fill();
-      ctx.textAlign = "center";
-      ctx.fillStyle = badgeColor;
-      ctx.fillText(badgeText, bx + bw / 2, cy + 45, bw - 8);
-
-      ctx.textAlign = rtl ? "right" : "left";
-      ctx.fillStyle = t.text;
-      ctx.font = font(20, true);
-      ctx.fillText(String(item.price || item.exactPrice || "-"), rtl ? cx + CARD_W - 14 : cx + 14, cy + 39, CARD_W - bw - 36);
-
-      ctx.textAlign = rtl ? "right" : "left";
-      ctx.font = font(11, false);
-      ctx.fillStyle = t.muted;
-      const sub = `1h ${fmtPct(item.d1h)} · 7d ${fmtPct(item.d7d)} · 1M ${fmtPct(item.d1m)} · 1Y ${fmtPct(item.d1y)}`;
-      ctx.fillText(sub, rtl ? cx + CARD_W - 14 : cx + 14, cy + 78, CARD_W - 28);
-    }
-
-    const rows = Math.ceil(items.length / COLS);
-    y += rows * CARD_H + Math.max(0, rows - 1) * GAP + 18;
-  }
-
-  ctx.textAlign = "left";
-  ctx.fillStyle = t.muted;
-  ctx.font = font(11, false);
-  ctx.fillText("XBot Market Dashboard · tgju · isig · alch · yh", P, totalH - 20);
-
   return canvas;
 }
 

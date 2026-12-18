@@ -164,15 +164,23 @@ export function parsePriceCategory(raw) {
   return CATEGORY_ALIASES.get(key) || null;
 }
 
+const ITEM_LOOKUP_MAP = new Map();
+for (const item of PRICE_ITEMS) {
+  ITEM_LOOKUP_MAP.set(normalizePriceWords(item.id), item);
+  const faKey = normalizePriceWords(item.fa);
+  const enKey = normalizePriceWords(item.en);
+  if (faKey && !ITEM_LOOKUP_MAP.has(faKey)) ITEM_LOOKUP_MAP.set(faKey, item);
+  if (enKey && !ITEM_LOOKUP_MAP.has(enKey)) ITEM_LOOKUP_MAP.set(enKey, item);
+  for (const a of item.aliases || []) {
+    const ak = normalizePriceWords(a);
+    if (ak && !ITEM_LOOKUP_MAP.has(ak)) ITEM_LOOKUP_MAP.set(ak, item);
+  }
+}
+
 export function findPriceItem(query) {
   const q = normalizePriceWords(query);
   if (!q) return null;
-  if (ITEM_BY_ID.has(q)) return ITEM_BY_ID.get(q);
-  for (const item of PRICE_ITEMS) {
-    if (normalizePriceWords(item.fa) === q || normalizePriceWords(item.en) === q) return item;
-    if (item.aliases?.some((a) => normalizePriceWords(a) === q)) return item;
-  }
-  return null;
+  return ITEM_LOOKUP_MAP.get(q) || null;
 }
 
 const PERSIAN_RE = /[\u0600-\u06ff]/;

@@ -41,7 +41,7 @@ async function isCommandSenderBlocked(env, senderKey, now) {
   if (until) commandBlockedUntil.delete(senderKey);
   if (!env?.GROUP_SETTINGS) return false;
   try {
-    const stored = Number(await kvGet(env, `${COMMAND_BLOCK_PREFIX}${senderKey}`, { cache: false }));
+    const stored = Number(await kvGet(env, `${COMMAND_BLOCK_PREFIX}${senderKey}`, { cache: true }));
     if (stored > now) {
       commandBlockedUntil.set(senderKey, stored);
       return true;
@@ -57,7 +57,7 @@ async function blockCommandSender(env, senderKey, until) {
   commandHitsBySender.delete(senderKey);
   if (!env?.GROUP_SETTINGS) return;
   const ttlS = Math.max(60, Math.ceil((until - Date.now()) / 1000));
-  await kvPut(env, `${COMMAND_BLOCK_PREFIX}${senderKey}`, String(until), { ttl: ttlS, cache: false }).catch(() => {});
+  await kvPut(env, `${COMMAND_BLOCK_PREFIX}${senderKey}`, String(until), { ttl: ttlS, cache: true }).catch(() => {});
 }
 
 // Returns true when the command may be handled. Anonymous admins and channels posting in a

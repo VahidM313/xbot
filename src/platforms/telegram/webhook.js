@@ -1,5 +1,6 @@
 import { dispatchCommand, parseCommand } from "../../commands/router.js";
 import { allowCommand } from "../../commands/spam.js";
+import { LINK_HINT_RE } from "../../config.js";
 import { chatRepo, forgetChat } from "../../data/repos.js";
 import { isDuplicateUpdate } from "../../data/store.js";
 import { answerPriceWords } from "../../features/prices/bot.js";
@@ -11,11 +12,11 @@ import { extractTargets, processTargets } from "../target-router.js";
 import { messageDestination, recordSentMessages } from "./client.js";
 
 const LINK_COMMANDS = new Set(["up", "top", "img", "t"]);
+const textEncoder = new TextEncoder();
 
 function timingSafeEqualString(a, b) {
-  const enc = new TextEncoder();
-  const x = enc.encode(String(a));
-  const y = enc.encode(String(b));
+  const x = textEncoder.encode(String(a));
+  const y = textEncoder.encode(String(b));
   let diff = x.length ^ y.length;
   const len = Math.max(x.length, y.length);
   for (let i = 0; i < len; i++) {
@@ -103,8 +104,13 @@ export async function processTelegramUpdate(env, update, ctx = null) {
     return;
   }
 
+  const rawText = message.text || message.caption || "";
+  const rawEntities = message.entities || message.caption_entities || [];
+  const hasCandidateLink = LINK_HINT_RE.test(rawText) || rawEntities.some((e) => e?.url && LINK_HINT_RE.test(e.url));
+  if (!hasCandidateLink) return;
+
   const flags = await chatRepo.getPlatformFlags(env, chatId).catch(() => ({ x: true, ig: true, reddit: true }));
-  const targets = extractTargets(message.text || message.caption || "", message.entities || message.caption_entities || [], flags);
+  const targets = extractTargets(rawText, rawEntities, flags);
   if (targets.length === 0) return;
 
   if (await isDuplicateUpdate(env, update.update_id)) return;

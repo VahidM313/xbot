@@ -39,14 +39,26 @@ export function clearStatusCache() {
 }
 
 async function fetchStatusUncached(tweetId) {
+  const v2Url = `https://api.fxtwitter.com/2/status/${tweetId}`;
+  const v1Url = `https://api.fxtwitter.com/status/${tweetId}`;
+  const pick = (d) => d?.status || d?.tweet || null;
+
   for (let attempt = 0; attempt < FX_ATTEMPTS; attempt++) {
-    const v2 = await fetchJson(`https://api.fxtwitter.com/2/status/${tweetId}`);
-    const t2 = v2?.status || v2?.tweet || null;
-    if (t2) return t2;
     if (attempt === 0) {
-      const v1 = await fetchJson(`https://api.fxtwitter.com/status/${tweetId}`);
-      const t1 = v1?.tweet || v1?.status || null;
-      if (t1) return t1;
+      const p2 = fetchJson(v2Url).then(pick);
+      const fast = await Promise.race([
+        p2.then((r) => ({ done: true, r })),
+        sleep(400).then(() => ({ done: false, r: null })),
+      ]);
+      if (fast.done && fast.r) return fast.r;
+      const p1 = fetchJson(v1Url).then(pick);
+      const first = await Promise.any(
+        [p2, p1].map((p) => p.then((val) => (val ? val : Promise.reject(new Error("empty")))))
+      ).catch(() => null);
+      if (first) return first;
+    } else {
+      const t2 = pick(await fetchJson(v2Url));
+      if (t2) return t2;
     }
   }
   return null;
@@ -147,23 +159,6 @@ export function selfReplyChain(list) {
   return chain;
 }
 
-export async function fetchXUser(handle) {
-  const h = encodeURIComponent(handle);
-  const lookups = [
-    [`https://api.vxtwitter.com/${h}`, (d) => d],
-    [`https://api.fxtwitter.com/${h}`, (d) => d?.user],
-    [`https://api.fxtwitter.com/2/profile/${h}`, (d) => d?.user],
-    [`https://api.vxtwitter.com/${h}`, (d) => d],
-  ];
-  for (let attempt = 0; attempt < lookups.length; attempt++) {
-    if (attempt > 1) await sleep(300 * attempt);
-    const [url, pick] = lookups[attempt];
-    const user = pick(await fetchJson(url));
-    if (user?.screen_name) return { screen_name: user.screen_name, name: user.name || user.screen_name };
-  }
-  return null;
-}
-
 export async function fetchFullArticle(articleStub, parentTweet = null, fallbackTarget = null) {
   const articleId = articleStub?.id || fallbackTarget?.id;
   const username = parentTweet?.author?.screen_name || articleStub?.author?.screen_name || fallbackTarget?.username || "i";
@@ -176,13 +171,23 @@ export async function fetchFullArticle(articleStub, parentTweet = null, fallback
     endpoints.push(`https://api.fxtwitter.com/i/article/${articleId}`);
   }
 
-  for (const url of endpoints) {
-    const data = await fetchJson(url);
-    if (!data) continue;
-    const hydrated = data?.article || data?.status?.article || data?.tweet?.article || null;
-    if (hydrated && (hydrated.content?.blocks?.length || hydrated.text || hydrated.body || hydrated.preview_text)) {
-      return { ...articleStub, ...hydrated };
-    }
+  const pickHydrated = (data) => {
+    const h = data?.article || data?.status?.article || data?.tweet?.article || null;
+    return h && (h.content?.blocks?.length || h.text || h.body || h.preview_text) ? { ...articleStub, ...h } : null;
+  };
+  const firstBatch = endpoints.slice(0, 2);
+  const restBatch = endpoints.slice(2);
+  for (const batch of [firstBatch, restBatch]) {
+    if (!batch.length) continue;
+    const hit = await Promise.any(
+      batch.map((url) =>
+        fetchJson(url).then((data) => {
+          const found = pickHydrated(data);
+          return found || Promise.reject(new Error("empty"));
+        })
+      )
+    ).catch(() => null);
+    if (hit) return hit;
   }
   return articleStub;
 }

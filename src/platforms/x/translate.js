@@ -1,9 +1,11 @@
 import { config } from "../../config.js";
-import { fetchJson, logError } from "../../util.js";
+import { discardBody, fetchJson, fetchWithTimeout, logError } from "../../util.js";
 
 const NON_LANGUAGE_CODES = new Set(["und", "zxx", "qme", "qht", "qam", "qct", "qst", "art"]);
 const MAX_TRANSLATIONS_PER_POST = 20;
 const LEADING_MENTIONS_RE = /^(?:\s*@[A-Za-z0-9_]{1,15}(?![A-Za-z0-9_]))+\s*/;
+const GOOGLE_TRANSLATE_TIMEOUT_MS = 6000;
+let cachedLangNames = null;
 
 function primaryLang(code) {
   return String(code || "").toLowerCase().split(/[-_]/)[0];
@@ -11,7 +13,8 @@ function primaryLang(code) {
 
 function languageName(code) {
   try {
-    return new Intl.DisplayNames(["en"], { type: "language" }).of(code) || code;
+    if (!cachedLangNames) cachedLangNames = new Intl.DisplayNames(["en"], { type: "language" });
+    return cachedLangNames.of(code) || code;
   } catch {
     return code;
   }
@@ -70,15 +73,19 @@ async function googleTranslate(text, target) {
   const clean = String(text || "").replace(/\r\n?/g, "\n").trim();
   if (!clean || !/\p{L}/u.test(clean)) return null;
   try {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(target)}&dt=t`,
       {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
         body: new URLSearchParams({ q: clean.slice(0, 5000) }).toString(),
-      }
+      },
+      GOOGLE_TRANSLATE_TIMEOUT_MS
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      discardBody(res);
+      throw new Error(`HTTP ${res.status}`);
+    }
     const data = await res.json();
     const out = (Array.isArray(data?.[0]) ? data[0] : [])
       .map((seg) => (Array.isArray(seg) && typeof seg[0] === "string" ? seg[0] : ""))

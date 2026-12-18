@@ -59,16 +59,45 @@ function calendarFor(node) {
   return String(node?.lang || "").toLowerCase().split(/[-_]/)[0] === "fa" ? "persian" : "gregory";
 }
 
+const dateFormatterCache = new Map();
+const numericDayFormatterCache = new Map();
+
+function getDateFormatter(calendar, timeZone) {
+  const key = `${calendar}:${timeZone}`;
+  let fmt = dateFormatterCache.get(key);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(`en-US-u-ca-${calendar}`, {
+      timeZone,
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+    if (dateFormatterCache.size > 32) dateFormatterCache.delete(dateFormatterCache.keys().next().value);
+    dateFormatterCache.set(key, fmt);
+  }
+  return fmt;
+}
+
+function getNumericDayFormatter(calendar, timeZone) {
+  const key = `${calendar}:${timeZone}`;
+  let fmt = numericDayFormatterCache.get(key);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(`en-US-u-ca-${calendar}`, {
+      timeZone,
+      month: "2-digit",
+      day: "2-digit",
+    });
+    if (numericDayFormatterCache.size > 32) numericDayFormatterCache.delete(numericDayFormatterCache.keys().next().value);
+    numericDayFormatterCache.set(key, fmt);
+  }
+  return fmt;
+}
+
 function dateParts(date, calendar) {
-  const parts = new Intl.DateTimeFormat(`en-US-u-ca-${calendar}`, {
-    timeZone: config.timezone,
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(date);
+  const parts = getDateFormatter(calendar, config.timezone).formatToParts(date);
   const get = (type) => parts.find((p) => p.type === type)?.value || "";
   return {
     year: get("year"),
@@ -89,11 +118,7 @@ export function formatDateTime(node, { calendar = calendarFor(node), numeric = f
   try {
     const p = dateParts(date, calendar);
     if (numeric) {
-      const digits = new Intl.DateTimeFormat(`en-US-u-ca-${calendar}`, {
-        timeZone: config.timezone,
-        month: "2-digit",
-        day: "2-digit",
-      }).formatToParts(date);
+      const digits = getNumericDayFormatter(calendar, config.timezone).formatToParts(date);
       const get = (type) => digits.find((x) => x.type === type)?.value || "";
       return `${p.year}/${get("month")}/${get("day")} ${p.hour}:${p.minute}`;
     }
@@ -108,14 +133,19 @@ export async function fetchWithTimeout(url, options = {}, timeoutMs = PROXY_TIME
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const outer = options.signal;
+  let onOuterAbort = null;
   if (outer) {
     if (outer.aborted) controller.abort();
-    else outer.addEventListener("abort", () => controller.abort(), { once: true });
+    else {
+      onOuterAbort = () => controller.abort();
+      outer.addEventListener("abort", onOuterAbort, { once: true });
+    }
   }
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
+    if (outer && onOuterAbort) outer.removeEventListener("abort", onOuterAbort);
   }
 }
 

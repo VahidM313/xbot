@@ -1,18 +1,21 @@
 import { MAX_BINARY_UPLOAD_BYTES, applyConfig } from "../config.js";
 import { SOURCES } from "../features/prices/catalog.js";
 import { fetchAllPriceSources, fetchTgjuHistory } from "../features/prices/sources.js";
-import { isSilentVideo, readBodyWithLimit } from "../platforms/common/media.js";
+import { isSilentVideo } from "../platforms/common/media.js";
 import { resolveInstagram } from "../platforms/instagram/service.js";
 import { resolveReddit } from "../platforms/reddit/service.js";
-import { mediaFileName } from "../platforms/telegram/render.js";
+import { buildStreamingMultipart, mediaFileName } from "../platforms/telegram/render.js";
 import { compareIds, fetchOwnPosts, slimFeed } from "../platforms/x/feed.js";
 import { checkSilentVideo } from "../platforms/x/media.js";
 import { resolveX } from "../platforms/x/service.js";
 
 const MAX_FEEDS = 50;
+const FEED_BATCH_CONCURRENCY = 10;
 const MAX_SILENT_URLS = 20;
 const UPLOAD_BUDGET_MS = 50_000;
 const SILENT_MAX_DURATION_S = 60;
+const SLAVE_PRICE_CACHE_MS = 60_000;
+let slavePriceCache = { ts: 0, result: null };
 
 export class JobError extends Error {}
 
@@ -43,16 +46,21 @@ async function feedsJob({ feeds, maxAgeS, nowS: at }) {
   if (!Array.isArray(feeds) || feeds.length > MAX_FEEDS) throw new JobError("feeds: a list of at most 50");
   const nowS = Number.isFinite(Number(at)) && Number(at) > 0 ? Number(at) : Math.floor(Date.now() / 1000);
   const age = Number(maxAgeS) > 0 ? Number(maxAgeS) : 24 * 3600;
-  const out = await Promise.all(
-    feeds.map(async (f) => {
-      const handle = String(f?.handle || "").toLowerCase();
-      if (!/^[a-z0-9_]{1,15}$/.test(handle)) return null;
-      const feed = await fetchOwnPosts(handle, Boolean(f.withReplies)).catch(() => null);
-      if (!feed) return null;
-      const since = String(f.since || "0");
-      return { posts: slimFeed(feed.posts || feed, { since, liked: Boolean(f.liked), maxAgeS: age, nowS }), since };
-    })
-  );
+  const out = new Array(feeds.length).fill(null);
+  for (let i = 0; i < feeds.length; i += FEED_BATCH_CONCURRENCY) {
+    const slice = feeds.slice(i, i + FEED_BATCH_CONCURRENCY);
+    const batch = await Promise.all(
+      slice.map(async (f) => {
+        const handle = String(f?.handle || "").toLowerCase();
+        if (!/^[a-z0-9_]{1,15}$/.test(handle)) return null;
+        const feed = await fetchOwnPosts(handle, Boolean(f.withReplies)).catch(() => null);
+        if (!feed) return null;
+        const since = String(f.since || "0");
+        return { posts: slimFeed(feed.posts || feed, { since, liked: Boolean(f.liked), maxAgeS: age, nowS }), since };
+      })
+    );
+    for (let j = 0; j < batch.length; j++) out[i + j] = batch[j];
+  }
 
   const urls = new Set();
   for (const feed of out) {
@@ -99,12 +107,27 @@ async function xResolveJob({ target, opts }) {
   return resolveX(target, { ...(opts || {}), skipOffload: true });
 }
 
-async function pricesJob({ sources, nowMs }) {
+async function pricesJob({ sources, nowMs, plan = null }) {
   if (sources && (!Array.isArray(sources) || sources.some((s) => !(s in SOURCES)))) {
     throw new JobError(`prices: sources must be from ${Object.keys(SOURCES).join(", ")}`);
   }
   const at = Number(nowMs) > 0 ? Number(nowMs) : Date.now();
-  return fetchAllPriceSources(at);
+  if (!plan && slavePriceCache.result && at - slavePriceCache.ts < SLAVE_PRICE_CACHE_MS) {
+    return slavePriceCache.result;
+  }
+  const res = await fetchAllPriceSources(at, { plan });
+  const prev = slavePriceCache.result || {};
+  const merged = plan
+    ? {
+        tgju: { ...(prev.tgju || {}), ...(res.tgju || {}) },
+        isig: { ...(prev.isig || {}), ...(res.isig || {}) },
+        alch: { ...(prev.alch || {}), ...(res.alch || {}) },
+        yh: { ...(prev.yh || {}), ...(res.yh || {}) },
+        aaa: { ...(prev.aaa || {}), ...(res.aaa || {}) },
+      }
+    : res;
+  slavePriceCache = { ts: at, result: merged };
+  return merged;
 }
 
 async function priceWeeksJob({ keys, length }) {
@@ -122,10 +145,11 @@ async function uploadJob({ botToken, endpoint, field, fields, item, maxBytes }) 
   const limitLabel = `${Math.round(limit / 1048576)} MB`;
   const signal = AbortSignal.timeout(UPLOAD_BUDGET_MS);
 
-  let bytes;
+  let media;
   let ct;
+  let known = null;
   try {
-    const media = await fetch(item.url, {
+    media = await fetch(item.url, {
       headers: { "User-Agent": "TelegramBot (like TwitterBot)" },
       redirect: "follow",
       signal,
@@ -134,8 +158,9 @@ async function uploadJob({ botToken, endpoint, field, fields, item, maxBytes }) 
       media.body?.cancel().catch(() => {});
       return { messageId: null, error: `HTTP ${media.status}`, stage: "source" };
     }
-    const known = Number(media.headers.get("content-length"));
-    if (known > limit) {
+    const lenHeader = Number(media.headers.get("content-length"));
+    known = Number.isFinite(lenHeader) && lenHeader > 0 ? lenHeader : null;
+    if (known !== null && known > limit) {
       media.body?.cancel().catch(() => {});
       return { messageId: null, error: `File exceeds ${limitLabel} upload limit`, stage: "telegram" };
     }
@@ -144,21 +169,21 @@ async function uploadJob({ botToken, endpoint, field, fields, item, maxBytes }) 
       media.body?.cancel().catch(() => {});
       return { messageId: null, error: "Proxy returned HTML instead of media", stage: "source" };
     }
-    bytes = await readBodyWithLimit(media, limit);
-    if (!bytes) return { messageId: null, error: `File exceeds ${limitLabel} upload limit`, stage: "telegram" };
-    if (bytes.length === 0) return { messageId: null, error: "Empty media file", stage: "source" };
   } catch (err) {
     return { messageId: null, error: err?.message || "Download failed", stage: "source" };
   }
 
   try {
-    const form = new FormData();
-    for (const [key, value] of Object.entries(fields)) {
-      if (value === undefined || value === null) continue;
-      form.append(key, typeof value === "object" ? JSON.stringify(value) : String(value));
-    }
-    form.append(field, new Blob([bytes], { type: ct || "application/octet-stream" }), mediaFileName(item, ct));
-    const res = await fetch(`https://api.telegram.org/bot${botToken}/${endpoint}`, { method: "POST", body: form, signal });
+    const multipart = buildStreamingMultipart(fields, field, mediaFileName(item, ct), ct || "application/octet-stream", media.body, limit);
+    const headers = { "Content-Type": multipart.contentType };
+    if (known !== null) headers["Content-Length"] = String(known + multipart.overhead);
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/${endpoint}`, {
+      method: "POST",
+      headers,
+      body: multipart.stream,
+      duplex: "half",
+      signal,
+    });
     const data = await res.json().catch(() => null);
     if (res.ok && data?.ok && data.result?.message_id) {
       return { messageId: data.result.message_id, message: { message_id: data.result.message_id } };
