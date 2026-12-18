@@ -595,18 +595,36 @@ describe("telegram unified MessageSpec format", () => {
     expect(cmdCalls[0].body.rich_message.html).toContain("Quoted tweet 1");
     expect(cmdCalls[0].body.rich_message.html).toContain("Quoted tweet 3");
 
-    // resolveX attaches _thread when quoted post is a thread
+    // resolveX attaches _thread when quoted post is a thread, including quotes on later thread tweets
     globalThis.fetch = async (url) => {
       const u = String(url);
       if (u.includes("/2/thread/8888")) {
         return new Response(JSON.stringify({ thread: [{ id: "8888", text: "Root", author: { screen_name: "m" }, quote: { id: "7001" } }] }));
       }
       if (u.includes("/2/thread/7001")) {
-        return new Response(JSON.stringify({ thread: qThread.map((p, i) => ({ ...p, replying_to_status: i ? qThread[i - 1].id : null })) }));
+        return new Response(
+          JSON.stringify({
+            thread: [
+              { ...qThread[0], replying_to_status: null },
+              { ...qThread[1], replying_to_status: "7001", quote: { id: "6500" } },
+              { ...qThread[2], replying_to_status: "7002" },
+            ],
+          })
+        );
+      }
+      if (u.includes("/2/status/6500")) {
+        return new Response(JSON.stringify({ status: { id: "6500", text: "Inner quote inside thread", author: { name: "Inner", screen_name: "inner" } } }));
       }
       return new Response("{}", { status: 404 });
     };
     const resolved = await resolveX(parseXTarget("https://x.com/m/status/8888"));
     expect(resolved.chain[1]._thread?.map((p) => p.id)).toEqual(["7001", "7002", "7003"]);
+    expect(resolved.chain[1]._thread[1]._quoteChain?.map((p) => p.id)).toEqual(["7002", "6500"]);
+
+    const nestedThreadCalls = captureTelegram();
+    await presentX({ BOT_TOKEN: "1:t" }, 100, { message_id: 35 }, resolved);
+    const nestedHtml = nestedThreadCalls[0].body.rich_message.html;
+    expect(nestedHtml).toContain("Inner quote inside thread");
+    expect(nestedHtml).toContain("<details><summary>Show more</summary>");
   });
 });

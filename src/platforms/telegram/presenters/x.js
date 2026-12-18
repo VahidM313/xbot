@@ -102,7 +102,7 @@ function buildQuoteSection(
   if (qThread) {
     if (includeQuotedThread) {
       const restSections = buildUnifiedThreadSections(
-        qThread.slice(1).map((p) => [p]),
+        qThread.slice(1).map((p) => (p?._quoteChain?.length ? p._quoteChain : p?.quote ? [p, p.quote] : [p])),
         { useShowMore: false, includeQuotedThread: false, channel, botUsername }
       );
       if (restSections.length > 0) {

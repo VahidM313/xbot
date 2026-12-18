@@ -30,7 +30,13 @@ async function withQuote(post) {
 }
 
 function expandChainNodes(chains) {
-  return chains.flat().flatMap((n) => (n?._thread?.length > 1 ? [n, ...n._thread.slice(1)] : [n])).filter(Boolean);
+  return chains
+    .flat()
+    .flatMap((n) => {
+      if (!(n?._thread?.length > 1)) return [n];
+      return [n, ...n._thread.slice(1).flatMap((p) => (p?._quoteChain?.length ? p._quoteChain : p?.quote ? [p, p.quote] : [p]))];
+    })
+    .filter(Boolean);
 }
 
 export async function resolveXLocal(target, { withParent = false, topReplies = 0 } = {}) {

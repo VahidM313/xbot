@@ -187,25 +187,32 @@ export async function fetchFullArticle(articleStub, parentTweet = null, fallback
   return articleStub;
 }
 
-export async function resolveQuoteChain(rootTweet) {
+export async function resolveQuoteChain(rootTweet, { resolveQuotedThreads = true, maxDepth = MAX_QUOTE_DEPTH } = {}) {
   const chain = [rootTweet];
   const seen = new Set([String(rootTweet.id || "")]);
   let current = rootTweet;
 
-  while (chain.length < MAX_QUOTE_DEPTH && current?.quote) {
+  while (chain.length < maxDepth && current?.quote) {
     let nextNode = current.quote;
     const nextId = String(nextNode.id || "");
     if (nextId && seen.has(nextId)) break;
 
     if (nextId) {
-      const isDirectQuote = chain.length === 1;
+      const isDirectQuote = resolveQuotedThreads && chain.length === 1;
       const hasContent = Boolean(nextNode.text || nextNode.media || nextNode.article);
-      const hasMoreRoom = chain.length + 1 < MAX_QUOTE_DEPTH;
+      const hasMoreRoom = chain.length + 1 < maxDepth;
       if (isDirectQuote) {
         const qThread = await fetchThread(nextId, { attempts: 1, cache: true }).catch(() => []);
         if (qThread.length > 1) {
           const head = qThread[0];
-          nextNode = { ...head, ...(!head?.quote && nextNode?.quote ? { quote: nextNode.quote } : {}), _thread: qThread };
+          const rest = await Promise.all(
+            qThread.slice(1).map(async (p) => {
+              if (!p?.quote) return p;
+              const qc = await resolveQuoteChain(p, { resolveQuotedThreads: false, maxDepth }).catch(() => [p]);
+              return qc.length > 1 ? { ...p, _quoteChain: qc } : p;
+            })
+          );
+          nextNode = { ...head, ...(!head?.quote && nextNode?.quote ? { quote: nextNode.quote } : {}), _thread: [head, ...rest] };
         } else if (!hasContent || (!nextNode.quote && hasMoreRoom)) {
           const hydrated = qThread[0] || (await fetchStatus(nextId));
           if (hydrated) nextNode = hydrated;

@@ -90,6 +90,11 @@ function buildThreadNodes(chains, xUrl) {
           if (m.type === "photo") nodes.push({ tag: "figure", children: [{ tag: "img", attrs: { src: m.url } }] });
           else nodes.push({ tag: "figure", children: [{ tag: "video", attrs: { src: m.linkUrl || m.url } }] });
         }
+        for (const nestedQ of (qp._quoteChain?.slice(1) || (qp.quote ? [qp.quote] : [])).filter(Boolean)) {
+          const nAuthor = nestedQ?.author?.name || nestedQ?.author?.screen_name || "Unknown";
+          const nHandle = nestedQ?.author?.screen_name ? ` (@${nestedQ.author.screen_name})` : "";
+          nodes.push({ tag: "blockquote", children: [`${nAuthor}${nHandle}: ${displayText(nestedQ)}`] });
+        }
       }
     }
   });
