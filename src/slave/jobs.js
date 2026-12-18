@@ -87,9 +87,13 @@ async function silentJob({ urls }) {
   return Promise.all(urls.map((u) => (/^https:\/\//i.test(String(u)) ? isSilentVideo(String(u)) : false)));
 }
 
-async function instagramJob({ target, igProxies }) {
+async function instagramJob({ target, igProxies, preferredHosts }) {
   if (!target || typeof target.originalUrl !== "string") throw new JobError("instagram: no target");
-  return resolveInstagram({ IG_PROXIES: String(igProxies || "") }, target, { skipOffload: true });
+  return resolveInstagram(
+    { IG_PROXIES: String(igProxies || "") },
+    target,
+    { skipOffload: true, ...(Array.isArray(preferredHosts) ? { preferredHosts } : {}) }
+  );
 }
 
 async function redditJob({ target }) {

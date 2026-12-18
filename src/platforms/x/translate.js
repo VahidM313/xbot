@@ -1,30 +1,9 @@
 import { config } from "../../config.js";
-import { discardBody, fetchJson, fetchWithTimeout, logError } from "../../util.js";
+import { fetchJson } from "../../util.js";
+import { googleTranslate, isTranslatedLang, languageName, primaryLang } from "../common/translate.js";
 
-const NON_LANGUAGE_CODES = new Set(["und", "zxx", "qme", "qht", "qam", "qct", "qst", "art"]);
 const MAX_TRANSLATIONS_PER_POST = 20;
 const LEADING_MENTIONS_RE = /^(?:\s*@[A-Za-z0-9_]{1,15}(?![A-Za-z0-9_]))+\s*/;
-const GOOGLE_TRANSLATE_TIMEOUT_MS = 6000;
-let cachedLangNames = null;
-
-function primaryLang(code) {
-  return String(code || "").toLowerCase().split(/[-_]/)[0];
-}
-
-function languageName(code) {
-  try {
-    if (!cachedLangNames) cachedLangNames = new Intl.DisplayNames(["en"], { type: "language" });
-    return cachedLangNames.of(code) || code;
-  } catch {
-    return code;
-  }
-}
-
-function isTranslatedLang(lang) {
-  const l = primaryLang(lang);
-  if (!config.translateTo || !l || NON_LANGUAGE_CODES.has(l)) return false;
-  return !config.translateSkip.has(l) && l !== primaryLang(config.translateTo);
-}
 
 export function ownText(node) {
   const text = String(node?.text ?? "");
@@ -67,35 +46,6 @@ export async function attachTranslations(nodes, { fallback = true } = {}) {
       }
     })
   );
-}
-
-async function googleTranslate(text, target) {
-  const clean = String(text || "").replace(/\r\n?/g, "\n").trim();
-  if (!clean || !/\p{L}/u.test(clean)) return null;
-  try {
-    const res = await fetchWithTimeout(
-      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(target)}&dt=t`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body: new URLSearchParams({ q: clean.slice(0, 5000) }).toString(),
-      },
-      GOOGLE_TRANSLATE_TIMEOUT_MS
-    );
-    if (!res.ok) {
-      discardBody(res);
-      throw new Error(`HTTP ${res.status}`);
-    }
-    const data = await res.json();
-    const out = (Array.isArray(data?.[0]) ? data[0] : [])
-      .map((seg) => (Array.isArray(seg) && typeof seg[0] === "string" ? seg[0] : ""))
-      .join("")
-      .trim();
-    return out && out !== clean ? out : null;
-  } catch (err) {
-    logError("google translate failed", err);
-    return null;
-  }
 }
 
 export function getTranslation(node, { xOnly = false } = {}) {

@@ -545,6 +545,7 @@ function uploadFields(chatId, replyParams, item, captionHtml) {
     chat_id: chatId,
     ...(captionHtml ? { caption: captionHtml, parse_mode: "HTML" } : {}),
     ...(item.type === "video" ? { supports_streaming: true } : {}),
+    ...(item.spoiler ? { has_spoiler: true } : {}),
     ...(replyParams ? { reply_parameters: replyParams } : {}),
   });
 }
@@ -669,6 +670,7 @@ async function sendSingleMedia(botToken, chatId, replyParams, item, captionHtml)
       [field]: url,
       ...(captionHtml ? { caption: captionHtml, parse_mode: "HTML" } : {}),
       ...(item.type === "video" ? { supports_streaming: true } : {}),
+      ...(item.spoiler ? { has_spoiler: true } : {}),
       ...(replyParams ? { reply_parameters: replyParams } : {}),
     });
 
@@ -708,6 +710,7 @@ export async function sendMediaReply(botToken, chatId, replyParams, mediaItems, 
         type: item.type === "animation" ? "video" : item.type,
         media: item.url,
         ...(item.type !== "photo" ? { supports_streaming: true } : {}),
+        ...(item.spoiler ? { has_spoiler: true } : {}),
         ...(idx === 0 && cap ? { caption: cap, parse_mode: "HTML" } : {}),
       }));
       const res = await tgCall(botToken, "sendMediaGroup", { chat_id: chatId, media: mediaPayload, ...(unitReplyParams ? { reply_parameters: unitReplyParams } : {}) });

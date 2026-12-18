@@ -1,5 +1,7 @@
 import { DEFAULT_IG_PROXIES, REDDIT_PROXIES, config } from "../config.js";
+import { globalRepo } from "../data/repos.js";
 import { BAD_MEDIA_URL_RE, extractAllMetaContents, extractMetaContent, resolveAbsoluteUrl } from "../platforms/common/og.js";
+import { cleanInstagramCaption, extractInstagramDate } from "../platforms/instagram/fetch.js";
 import { parseInstagramTarget } from "../platforms/instagram/target.js";
 import { parseRedditTarget } from "../platforms/reddit/target.js";
 import { fetchXUser, parseSyndicationPosts } from "../platforms/x/feed.js";
@@ -234,14 +236,66 @@ function parseIgMirrorHtml(html, proxyUrl, isReel) {
   ];
   const videos = rawVideos.map((v) => resolveAbsoluteUrl(v, proxyUrl)).filter((u) => u && !BAD_MEDIA_URL_RE.test(u));
   const images = rawImages.map((v) => resolveAbsoluteUrl(v, proxyUrl)).filter((u) => u && !BAD_MEDIA_URL_RE.test(u));
-  if (videos.length > 0) return { state: "ok", detail: `200 (${videos.length} video)` };
-  if (!isReel && images.length > 0) return { state: "ok", detail: `200 (${images.length} photo)` };
   const ogTitle = extractMetaContent(html, "og:title");
+  const ogDesc = extractMetaContent(html, "og:description") || extractMetaContent(html, "twitter:description");
+  const extras = [];
+  if (cleanInstagramCaption(ogDesc)) extras.push("cap");
+  if (/likes?|comments?|views?|plays?|❤️|💬|👁/i.test(`${ogTitle} ${ogDesc}`)) extras.push("stats");
+  if (extractInstagramDate(html, ogDesc)) extras.push("date");
+  if (extractMetaContent(html, "og:audio:secure_url") || extractMetaContent(html, "og:audio")) extras.push("audio");
+  const suffix = extras.length ? `, ${extras.join("+")}` : "";
+
+  if (videos.length > 0) return { state: "ok", detail: `200 (${videos.length} video${suffix})` };
+  if (!isReel && images.length > 0) return { state: "ok", detail: `200 (${images.length} photo${suffix})` };
   return { state: "fail", detail: ogTitle ? `200 (${ogTitle.slice(0, 32)})` : "200 (no media)" };
 }
 
+async function probeIgSampleUrl(label, rawUrl, hosts) {
+  const sampleTarget = parseInstagramTarget(rawUrl);
+  if (!sampleTarget) return { label, state: "warn", detail: "invalid URL", ms: null };
+  return timedProbe(async () => {
+    let bestDetail = "no media";
+    let okCount = 0;
+    await Promise.all(
+      hosts.slice(0, 3).map(async (host) => {
+        const u = new URL(sampleTarget.originalUrl);
+        u.hostname = host;
+        const res = await fetchWithTimeout(
+          u.toString(),
+          { headers: { "User-Agent": "TelegramBot (like TwitterBot)", Accept: "text/html" }, redirect: "follow" },
+          PROBE_TIMEOUT_MS
+        ).catch(() => null);
+        if (!res || !res.ok) {
+          discardBody(res);
+          return;
+        }
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (ct.startsWith("video/") || ct.startsWith("image/")) {
+          discardBody(res);
+          okCount++;
+          if (bestDetail === "no media") bestDetail = `${host} (${ct.split("/")[0]})`;
+          return;
+        }
+        const text = await res.text().catch(() => "");
+        const parsed = parseIgMirrorHtml(text, u.toString(), sampleTarget.isReel);
+        if (parsed.state === "ok") {
+          okCount++;
+          if (bestDetail === "no media") bestDetail = `${host} ${parsed.detail.replace(/^200\s*/, "")}`;
+        }
+      })
+    );
+    if (okCount === 0) return { state: "fail", detail: bestDetail };
+    return { state: okCount >= 2 ? "ok" : "warn", detail: `${okCount}/${Math.min(hosts.length, 3)} ok · ${bestDetail}` };
+  });
+}
+
 async function probeInstagram(env, { target = null, includeSlave = true } = {}) {
-  const hosts = getInstagramProxies(env);
+  const baseHosts = getInstagramProxies(env);
+  const persistedOrder = await globalRepo.getIgMirrorOrder(env).catch(() => []);
+  const hosts = [
+    ...persistedOrder.filter((h) => baseHosts.includes(h)),
+    ...baseHosts.filter((h) => !persistedOrder.includes(h)),
+  ];
   const mirrorChecks = await Promise.all(
     hosts.map(async (host) => {
       if (target?.originalUrl) {
@@ -272,9 +326,24 @@ async function probeInstagram(env, { target = null, includeSlave = true } = {}) 
   );
 
   const items = [...mirrorChecks];
+
+  if (!target) {
+    const sampleConfigs = [
+      ["Sample Reel", env?.HEALTH_IG_REEL_URL],
+      ["Sample Carousel", env?.HEALTH_IG_CAROUSEL_URL],
+      ["Sample Story", env?.HEALTH_IG_STORY_URL],
+    ].filter(([, url]) => Boolean(url));
+    if (sampleConfigs.length > 0) {
+      const sampleResults = await Promise.all(
+        sampleConfigs.map(([label, url]) => probeIgSampleUrl(label, url, hosts).then((r) => ({ label, ...r })))
+      );
+      items.push(...sampleResults);
+    }
+  }
+
   if (target && includeSlave && offloadAvailable("instagram")) {
     const slaveRes = await timedProbe(async () => {
-      const out = await offload("instagram", { target, igProxies: env?.IG_PROXIES || "" }, 8000);
+      const out = await offload("instagram", { target, igProxies: env?.IG_PROXIES || "", preferredHosts: persistedOrder }, 8000);
       if (!out.ok) return { state: "fail", detail: "offload failed" };
       if (!out.result) return { state: "fail", detail: "no media" };
       return { state: "ok", detail: out.result.proxyHost || "resolved" };
@@ -282,10 +351,14 @@ async function probeInstagram(env, { target = null, includeSlave = true } = {}) 
     items.push({ label: "Vercel IG", ...slaveRes });
   }
 
+  const notes = [];
+  if (persistedOrder.length > 0) notes.push(`Saved order: ${persistedOrder.slice(0, 3).join(" → ")}`);
+  if (!target) notes.push("Tip: pass an IG post/reel/story URL (/health <ig_url>) to test media extraction.");
+
   return {
     title: "📷 Instagram",
     items,
-    note: target ? "" : "Tip: pass an IG post URL (/health <ig_url>) to test media extraction.",
+    note: notes.join(" · "),
   };
 }
 

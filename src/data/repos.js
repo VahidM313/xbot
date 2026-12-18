@@ -19,6 +19,7 @@ import {
 import { normalizeTrackConfig } from "./follow-service.js";
 
 const GUARD_KEY = "cfg:guard";
+const IG_MIRROR_ORDER_KEY = "ig:mirror_order";
 const PRIV_KEY_PREFIX = "priv:";
 const CHAT_CFG_PREFIX = "chatcfg:";
 const RM_KEY_PREFIX = "rm:";
@@ -109,6 +110,17 @@ export const globalRepo = {
   },
   setTelegraphToken(env, token) {
     return kvPut(env, TELEGRAPH_TOKEN_KV_KEY, token);
+  },
+  async getIgMirrorOrder(env) {
+    if (!env?.GROUP_SETTINGS) return [];
+    const raw = await kvGetJson(env, IG_MIRROR_ORDER_KEY);
+    return Array.isArray(raw) ? raw.filter((h) => typeof h === "string" && /^[a-z0-9.-]+$/.test(h)) : [];
+  },
+  async setIgMirrorOrder(env, hosts) {
+    if (!env?.GROUP_SETTINGS || !Array.isArray(hosts)) return false;
+    const clean = [...new Set(hosts.map((h) => String(h || "").trim().toLowerCase()).filter((h) => /^[a-z0-9.-]+$/.test(h)))].slice(0, 12);
+    if (clean.length === 0) return false;
+    return kvPutJson(env, IG_MIRROR_ORDER_KEY, clean);
   },
 };
 

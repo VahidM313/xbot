@@ -1,4 +1,5 @@
 import { CANDIDATE_URL_RE, MAX_TARGETS_PER_MESSAGE, TRAILING_PUNCT_RE } from "../config.js";
+import { globalRepo } from "../data/repos.js";
 import { renderCardBytes } from "../slave/client.js";
 import { logError } from "../util.js";
 import { buildReplyParameters } from "./telegram/client.js";
@@ -53,6 +54,8 @@ export async function processTargets(env, dest, targets, { replyTo = null, up = 
   const sentIds = [];
   const topFor = targets.find((t) => t.platform === "x");
   const topCount = typeof top === "number" ? top : top ? 5 : 0;
+  const hasIg = targets.some((t) => t.platform === "instagram");
+  const preferredIgHosts = hasIg ? await globalRepo.getIgMirrorOrder(env).catch(() => []) : [];
 
   const resolveTarget = async (target) => {
     try {
@@ -60,7 +63,12 @@ export async function processTargets(env, dest, targets, { replyTo = null, up = 
         return { target, resolved: await resolveX(target, { up, top: target === topFor ? topCount : 0 }) };
       }
       if (target.platform === "instagram") {
-        return { target, resolved: await resolveInstagram(env, target) };
+        const resolved = await resolveInstagram(env, target, { preferredHosts: preferredIgHosts });
+        if (resolved?.proxyHost && resolved.proxyHost !== preferredIgHosts[0]) {
+          const nextOrder = [resolved.proxyHost, ...preferredIgHosts.filter((h) => h !== resolved.proxyHost)];
+          globalRepo.setIgMirrorOrder(env, nextOrder).catch(() => {});
+        }
+        return { target, resolved };
       }
       if (target.platform === "reddit") {
         return { target, resolved: await resolveReddit(env, target) };
