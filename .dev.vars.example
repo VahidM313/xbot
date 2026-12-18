@@ -47,6 +47,9 @@ TRANSLATE_TO=en
 # Comma-separated languages never translated (the TRANSLATE_TO language is always skipped).
 # Default: fa
 TRANSLATE_SKIP_LANGS=fa
+# Optional Gemini API key: fallback for /cfg tr when Grok returns no Persian translation (no Google NMT fallback).
+GEMINI_API_KEY=
+# GEMINI_MODEL=gemini-3.1-flash-lite
 # Following X accounts: the cron runs every minute (every 5 minutes without the D1 database).
 # Comma-separated Instagram mirror hosts, tried in parallel. Empty = built-in list.
 IG_PROXIES=

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { applyConfig } from "../src/config.js";
 import { deliverTrackedPost, runLatestFromChannelList } from "../src/features/tracking.js";
 import { makeMessageSpec, noticeSpec } from "../src/platforms/telegram/message.js";
-import { mustUseClassic, renderClassic, renderRich, sendMessageSpec } from "../src/platforms/telegram/render.js";
+import { ensureRtlText, mustUseClassic, renderClassic, renderRich, sendMessageSpec } from "../src/platforms/telegram/render.js";
 import { presentInstagram } from "../src/platforms/telegram/presenters/instagram.js";
 import { parseCommand } from "../src/commands/router.js";
 import { parseXTarget } from "../src/platforms/x/target.js";
@@ -675,5 +675,20 @@ describe("telegram unified MessageSpec format", () => {
     await presentX({ BOT_TOKEN: "1:t" }, 100, { message_id: 35 }, resolved);
     const nestedHtml = nestedThreadCalls[0].body.rich_message.html;
     expect(nestedHtml).toContain("Inner quote inside thread");
+  });
+
+  test("ensureRtlText prepends U+200F to lines starting with English words followed by Persian", () => {
+    expect(ensureRtlText("Gemini 4 Helium از گوگل معرفی شد")).toBe("\u200FGemini 4 Helium از گوگل معرفی شد");
+    expect(ensureRtlText("• @GoogleDeepMind خبر جدید داد")).toBe("\u200F• @GoogleDeepMind خبر جدید داد");
+    expect(ensureRtlText("خبر جدید: Gemini 4 Helium")).toBe("خبر جدید: Gemini 4 Helium");
+    expect(ensureRtlText("Gemini 4 Helium launched")).toBe("Gemini 4 Helium launched");
+    expect(ensureRtlText("\u200FGemini از گوگل")).toBe("\u200FGemini از گوگل");
+
+    const multi = "Gemini 4 Helium از گوگل\nhttps://arena.ai\nخبر: خوب است";
+    expect(ensureRtlText(multi)).toBe("\u200FGemini 4 Helium از گوگل\nhttps://arena.ai\nخبر: خوب است");
+
+    const spec = makeMessageSpec({ sections: [{ type: "text", text: multi }] });
+    expect(renderRich(spec)).toContain("<p>\u200FGemini 4 Helium از گوگل</p>");
+    expect(renderClassic(spec)).toContain("\u200FGemini 4 Helium از گوگل");
   });
 });

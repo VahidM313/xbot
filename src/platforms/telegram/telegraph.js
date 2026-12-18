@@ -3,6 +3,7 @@ import { discardBody, fetchJson, fetchWithTimeout } from "../../util.js";
 import { extractXMediaItems } from "../x/media.js";
 import { xUrlOf } from "../x/target.js";
 import { displayText, getTranslation } from "../x/translate.js";
+import { ensureRtlText } from "./render.js";
 
 let cachedTelegraphToken = null;
 const telegraphPageCache = new Map();
@@ -65,7 +66,7 @@ function appendTweetNodes(nodes, post, { heading = null } = {}) {
   const text = displayText(post);
   if (text) {
     for (const para of text.split(/\n{2,}/)) {
-      if (para.trim()) nodes.push({ tag: "p", children: [para.trim()] });
+      if (para.trim()) nodes.push({ tag: "p", children: [ensureRtlText(para.trim())] });
     }
   }
   for (const m of extractXMediaItems(post)) {

@@ -132,6 +132,8 @@ export const config = {
   redditUserAgent: DEFAULT_REDDIT_USER_AGENT,
   translateTo: "en",
   translateSkip: new Set(["fa"]),
+  geminiApiKey: "",
+  geminiModel: "gemini-3.1-flash-lite",
   platformIcons: { x: "𝕏", instagram: "📷", reddit: "🤖" },
   xBadgeEmojiIds: {},
   // The Vercel function heavy work goes to (src/slave/client.js); empty: the worker does it all.
@@ -181,6 +183,8 @@ export function applyConfig(env) {
       .map((l) => l.trim().toLowerCase())
       .filter(Boolean)
   );
+  config.geminiApiKey = String(env?.GEMINI_API_KEY || "").trim();
+  config.geminiModel = String(env?.GEMINI_MODEL || "gemini-3.1-flash-lite").trim() || "gemini-3.1-flash-lite";
   // OFFLOAD_URL: the Vercel function's address; by default the /img renderer's project
   // (RENDER_URL, .../api/card) at /api/work. OFFLOAD=off keeps all the work here.
   const off = ["off", "false", "0", "no"].includes(String(env?.OFFLOAD ?? "").trim().toLowerCase());

@@ -1,6 +1,6 @@
 import { config } from "../../config.js";
 import { fetchJson } from "../../util.js";
-import { NON_LANGUAGE_CODES, googleTranslate, isTranslatedLang, languageName, primaryLang } from "../common/translate.js";
+import { NON_LANGUAGE_CODES, geminiTranslate, googleTranslate, isTranslatedLang, languageName, primaryLang } from "../common/translate.js";
 
 const MAX_TRANSLATIONS_PER_POST = 20;
 const LEADING_MENTIONS_RE = /^(?:\s*@[A-Za-z0-9_]{1,15}(?![A-Za-z0-9_]))+\s*/;
@@ -58,13 +58,26 @@ export async function attachTranslations(nodes, { fallback = true, translateToFa
       if (tr?.text) {
         let finalTr = tr;
         if (isToFa) {
-          if (tr.provider && String(tr.provider).toLowerCase() === "google") return;
-          finalTr = { ...tr, toFa: true };
+          if (!tr.provider || String(tr.provider).toLowerCase() !== "google") {
+            finalTr = { ...tr, toFa: true };
+            for (const node of groupNodes) node.translation = finalTr;
+            return;
+          }
+        } else {
+          for (const node of groupNodes) node.translation = finalTr;
+          return;
         }
-        for (const node of groupNodes) node.translation = finalTr;
+      }
+      if (!fallback) return;
+      if (isToFa) {
+        if (!config.geminiApiKey) return;
+        const text = await geminiTranslate(ownText(sample), "fa");
+        if (text) {
+          const finalTr = { text, source_lang: primaryLang(sample.lang), target_lang: "fa", provider: "gemini", fallback: true, toFa: true };
+          for (const node of groupNodes) node.translation = finalTr;
+        }
         return;
       }
-      if (!fallback || isToFa) return;
       const text = await googleTranslate(ownText(sample), to);
       if (text) {
         const finalTr = { text, source_lang: primaryLang(sample.lang), target_lang: to, provider: "google", fallback: true };
@@ -76,7 +89,7 @@ export async function attachTranslations(nodes, { fallback = true, translateToFa
 
 export function getTranslation(node, { xOnly = false } = {}) {
   const tr = node?.translation;
-  if (!tr?.text?.trim() || (xOnly && tr.fallback)) return null;
+  if (!tr?.text?.trim() || (xOnly && tr.fallback && tr.provider !== "gemini")) return null;
   const source = primaryLang(tr.source_lang || node.lang);
   const isToFa = Boolean(tr.toFa) && source !== "fa" && primaryLang(tr.target_lang) === "fa";
   if (!isToFa) {

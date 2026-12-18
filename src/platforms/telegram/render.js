@@ -79,7 +79,7 @@ export function renderRichMediaHtml(mediaItems, { preferSlideshow = false, capti
 }
 
 export function textToRichParagraphs(text, firstLinePrefix = "") {
-  const raw = String(text ?? "").replace(/\r\n?/g, "\n").trim();
+  const raw = ensureRtlText(String(text ?? "").replace(/\r\n?/g, "\n").trim());
   const out = [];
   let pendingGap = false;
   for (const line of raw.split("\n")) {
@@ -100,6 +100,23 @@ export function textToRichParagraphs(text, firstLinePrefix = "") {
 }
 
 const RTL_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const STRONG_LETTER_RE = /\p{L}/u;
+
+export function ensureRtlText(text) {
+  const raw = String(text ?? "").replace(/\r\n?/g, "\n");
+  if (!RTL_CHAR_RE.test(raw)) return raw;
+  return raw
+    .split("\n")
+    .map((line) => {
+      const leading = line.match(/^\s*/)[0];
+      const body = line.slice(leading.length);
+      if (!body || body.startsWith("\u200F") || !RTL_CHAR_RE.test(body)) return line;
+      const firstLetter = body.match(STRONG_LETTER_RE)?.[0];
+      if (!firstLetter || RTL_CHAR_RE.test(firstLetter)) return line;
+      return `${leading}\u200F${body}`;
+    })
+    .join("\n");
+}
 
 function cellMeta(cell, rtl) {
   const str = String(cell ?? "");
@@ -176,7 +193,7 @@ function flattenQuoteClassic(s, depth = 0) {
     bodyPart = renderClassic({ sections: s.sections });
   } else {
     const tr = s.translation ? `<i>Translated from ${escapeHtml(s.translation)}:</i>` : "";
-    const body = escapeHtml(String(s.text || "").trim());
+    const body = escapeHtml(ensureRtlText(String(s.text || "").trim()));
     bodyPart = [[tr, body].filter(Boolean).join("\n"), s.details?.classicBody || ""].filter(Boolean).join("\n\n");
   }
   const own = [head, bodyPart, cmd].filter(Boolean).join("\n\n");
@@ -353,7 +370,7 @@ export function renderClassic(spec) {
       blocks.push(`<b>${escapeHtml(s.text)}</b>`);
     } else if (s.type === "text") {
       const tr = s.translation ? `<i>Translated from ${escapeHtml(s.translation)}:</i>` : "";
-      const body = [s.prefixHtml || "", escapeHtml(String(s.text || "").trim())].filter(Boolean).join(" ");
+      const body = [s.prefixHtml || "", escapeHtml(ensureRtlText(String(s.text || "").trim()))].filter(Boolean).join(" ");
       const txt = [tr, body].filter(Boolean).join("\n");
       if (txt) blocks.push(txt);
     } else if (s.type === "quote") {

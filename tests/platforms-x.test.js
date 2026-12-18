@@ -298,4 +298,58 @@ describe("platforms/x", () => {
     expect(getTranslation(quoteNode._thread[1])).toEqual({ text: "ادامه کوت", sourceName: "Chinese" });
     expect(trCalls.filter((u) => u.includes("/status/200?")).length).toBe(1);
   });
+
+  test("translateToFa falls back to Gemini only when GEMINI_API_KEY is set and Grok returns nothing or Google", async () => {
+    applyConfig({ TRANSLATE_TO: "en", TRANSLATE_SKIP_LANGS: "fa", GEMINI_API_KEY: "test-gemini-key", GEMINI_MODEL: "gemini-3.1-flash-lite" });
+    const geminiCalls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("translate.googleapis.com")) {
+        throw new Error("must not call Google Translate NMT");
+      }
+      if (u.includes("generativelanguage.googleapis.com")) {
+        geminiCalls.push({ url: u, headers: init.headers, body: JSON.parse(init.body) });
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "Gemini 4 Helium توسط @GoogleDeepMind منتشر شد" }] } }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/2/status/500?lang=fa")) {
+        return new Response(
+          JSON.stringify({
+            status: { id: "500", lang: "en", text: "ok", translation: { text: "خوب", source_lang: "en", target_lang: "fa", provider: "grok" } },
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/2/status/501?lang=fa")) {
+        return new Response(JSON.stringify({ status: { id: "501", lang: "en", text: "Gemini 4 Helium by @GoogleDeepMind launched" } }), { status: 200 });
+      }
+      if (u.includes("/2/status/502?lang=fa")) {
+        return new Response(
+          JSON.stringify({
+            status: { id: "502", lang: "en", text: "Gemini 4 Helium by @GoogleDeepMind launched", translation: { text: "گوگل بد", source_lang: "en", target_lang: "fa", provider: "google" } },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const grokOk = { id: "500", lang: "en", text: "ok" };
+    const grokEmpty = { id: "501", lang: "en", text: "Gemini 4 Helium by @GoogleDeepMind launched" };
+    const grokGoogle = { id: "502", lang: "en", text: "Gemini 4 Helium by @GoogleDeepMind launched" };
+
+    await attachTranslations([grokOk, grokEmpty, grokGoogle], { translateToFa: true });
+
+    expect(getTranslation(grokOk)).toEqual({ text: "خوب", sourceName: "English" });
+    expect(getTranslation(grokEmpty)).toEqual({ text: "Gemini 4 Helium توسط @GoogleDeepMind منتشر شد", sourceName: "English" });
+    expect(getTranslation(grokEmpty, { xOnly: true })).toEqual({ text: "Gemini 4 Helium توسط @GoogleDeepMind منتشر شد", sourceName: "English" });
+    expect(getTranslation(grokGoogle)?.text).toBe("Gemini 4 Helium توسط @GoogleDeepMind منتشر شد");
+    expect(geminiCalls.length).toBe(2); // NOT called for grokOk
+    expect(geminiCalls[0].url).not.toContain("test-gemini-key");
+    expect(geminiCalls[0].headers["x-goog-api-key"]).toBe("test-gemini-key");
+  });
 });
