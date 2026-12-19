@@ -1,5 +1,5 @@
 import { parseXTarget } from "../../platforms/x/target.js";
-import { extractTargets, processImgTargets, processTargets } from "../../platforms/target-router.js";
+import { extractTargets, processGifTargets, processImgTargets, processTargets } from "../../platforms/target-router.js";
 
 function targetsFromCommandOrReply(message, args) {
   const inline = extractTargets(args.join(" "));
@@ -33,6 +33,11 @@ export async function handleTopCommand(ctx) {
 export async function handleImgCommand(ctx) {
   const targets = targetsFromCommandOrReply(ctx.message, ctx.args);
   return processImgTargets(ctx.env, ctx.dest, targets, ctx.args, { replyTo: ctx.replyTo });
+}
+
+export async function handleGifCommand(ctx) {
+  const targets = targetsFromCommandOrReply(ctx.message, ctx.args);
+  return processGifTargets(ctx.env, ctx.dest, targets, { replyTo: ctx.replyTo });
 }
 
 export async function handleThreadLookupCommand(ctx) {

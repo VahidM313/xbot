@@ -11,7 +11,7 @@ import { logError, timingSafeEqualString } from "../../util.js";
 import { extractTargets, processTargets } from "../target-router.js";
 import { messageDestination, recordSentMessages } from "./client.js";
 
-const LINK_COMMANDS = new Set(["up", "top", "img", "t"]);
+const LINK_COMMANDS = new Set(["up", "top", "img", "gif", "t"]);
 export function verifyWebhookSecret(request, env) {
   const expected = env?.WEBHOOK_SECRET;
   if (!expected) return { ok: false, status: 503, message: "Webhook secret not configured" };

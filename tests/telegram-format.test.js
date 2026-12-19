@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { applyConfig } from "../src/config.js";
 import { deliverTrackedPost, runLatestFromChannelList } from "../src/features/tracking.js";
 import { makeMessageSpec, noticeSpec } from "../src/platforms/telegram/message.js";
-import { ensureRtlText, mustUseClassic, renderClassic, renderRich, sendMessageSpec } from "../src/platforms/telegram/render.js";
+import { ensureRtlText, renderRich, sendMessageSpec } from "../src/platforms/telegram/render.js";
 import { presentInstagram } from "../src/platforms/telegram/presenters/instagram.js";
 import { parseCommand } from "../src/commands/router.js";
 import { parseXTarget } from "../src/platforms/x/target.js";
@@ -42,7 +42,7 @@ function captureTelegram({ richOk = true } = {}) {
 }
 
 describe("telegram unified MessageSpec format", () => {
-  test("renderRich and renderClassic place header on top and prefix X verification badges", async () => {
+  test("renderRich places header on top and prefixes X verification badges", async () => {
     const calls = captureTelegram();
     await presentX(
       { BOT_TOKEN: "1:t" },
@@ -83,7 +83,7 @@ describe("telegram unified MessageSpec format", () => {
     expect(html).toContain("<b>Corp</b> 🔸");
   });
 
-  test("strict Classic gate prevents sendRichMessage for single photo/video/GIF (even with text quote) and IG/Reddit single media", async () => {
+  test("all posts always send as Rich messages with media below text", async () => {
     const singleMediaSpec = makeMessageSpec({
       header: { icon: "𝕏", author: { name: "Bob", handle: "bob" } },
       sections: [
@@ -92,12 +92,12 @@ describe("telegram unified MessageSpec format", () => {
         { type: "quote", headerHtml: "<b>Quoted</b>", text: "Text quote", expandable: false },
       ],
     });
-    expect(mustUseClassic(singleMediaSpec)).toBe(true);
 
     const calls = captureTelegram();
     await sendMessageSpec({ BOT_TOKEN: "1:t" }, 100, singleMediaSpec);
-    expect(calls.some((c) => c.method === "sendRichMessage")).toBe(false);
-    expect(calls[0].method).toBe("sendPhoto");
+    expect(calls[0].method).toBe("sendRichMessage");
+    const html = calls[0].body.rich_message.html;
+    expect(html.indexOf("Look at this")).toBeLessThan(html.indexOf("https://img/1.jpg"));
 
     const igCalls = captureTelegram();
     await presentInstagram(
@@ -115,10 +115,11 @@ describe("telegram unified MessageSpec format", () => {
         proxyHost: "oginstagram.com",
       }
     );
-    expect(igCalls.some((c) => c.method === "sendRichMessage")).toBe(false);
-    expect(igCalls[0].method).toBe("sendPhoto");
-    expect(igCalls[0].body.caption.startsWith("📷 <b>insta_user</b>")).toBe(true);
-    expect(igCalls[1].method).toBe("sendMessage");
+    expect(igCalls).toHaveLength(1);
+    expect(igCalls[0].method).toBe("sendRichMessage");
+    const igHtml = igCalls[0].body.rich_message.html;
+    expect(igHtml.startsWith("<p>📷 <b>insta_user</b>")).toBe(true);
+    expect(igHtml.indexOf("AAAA")).toBeLessThan(igHtml.indexOf("https://cdn/1.jpg"));
   });
 
   test("Rich thread merges tweets into unified stream with media quotes inside <blockquote>", async () => {
@@ -228,9 +229,10 @@ describe("telegram unified MessageSpec format", () => {
         target: { xUrl: "https://x.com/AIatMeta/status/1" },
       }
     );
-    expect(hugeCalls[0].method).toBe("sendMessage");
-    expect(hugeCalls[0].body.text).toContain("https://telegra.ph/Test-Page-01");
-    expect(hugeCalls[0].body.text).not.toContain("Original");
+    expect(hugeCalls[0].method).toBe("sendRichMessage");
+    expect(hugeCalls[0].body.rich_message.html).toContain("https://telegra.ph/Test-Page-01");
+    expect(hugeCalls[0].body.rich_message.html).not.toContain("Original");
+    expect(hugeCalls[0].body.reply_markup?.inline_keyboard?.[0]?.[0]?.url).toBe("https://telegra.ph/Test-Page-01");
   });
 
   test("multiple GIFs send as Rich format with collage and animation media", async () => {
@@ -275,7 +277,7 @@ describe("telegram unified MessageSpec format", () => {
     expect(calls[0].body.rich_message.media[0].media.type).toBe("animation");
   });
 
-  test("single photo/video/GIF tweet with long caption sends as Rich format with media at top then caption", async () => {
+  test("single photo/video/GIF tweet (short or long) sends as Rich format with media below text", async () => {
     const longText = "Long caption ".repeat(110).trim();
     const cases = [
       { label: "photo", media: { photos: [{ url: "https://pbs.twimg.com/media/p1.jpg" }] }, tag: "<img " },
@@ -293,12 +295,12 @@ describe("telegram unified MessageSpec format", () => {
       );
       expect(calls[0].method).toBe("sendRichMessage");
       const html = calls[0].body.rich_message.html;
-      expect(html.startsWith(`<tg-slideshow>${c.tag}`)).toBe(true);
-      expect(html.indexOf(c.tag)).toBeLessThan(html.indexOf("Author"));
+      expect(html.startsWith("<p>𝕏 <b>Author</b>")).toBe(true);
       expect(html.indexOf("Author")).toBeLessThan(html.indexOf("Long caption"));
+      expect(html.indexOf("Long caption")).toBeLessThan(html.indexOf(c.tag));
     }
 
-    // Short single GIF still uses Classic sendAnimation
+    // Short single GIF also uses Rich format with media below text
     const shortCalls = captureTelegram();
     const shortGif = {
       id: "21",
@@ -312,7 +314,9 @@ describe("telegram unified MessageSpec format", () => {
       { message_id: 21 },
       { platform: "x", kind: "post", post: shortGif, chain: [shortGif], target: { xUrl: "https://x.com/author/status/21" } }
     );
-    expect(shortCalls[0].method).toBe("sendAnimation");
+    expect(shortCalls[0].method).toBe("sendRichMessage");
+    const shortHtml = shortCalls[0].body.rich_message.html;
+    expect(shortHtml.indexOf("Short")).toBeLessThan(shortHtml.indexOf("tg://video?id=anim_"));
   });
 
   test("channel lists default signature to @channel username and list replies use /up parent format", async () => {
@@ -452,7 +456,7 @@ describe("telegram unified MessageSpec format", () => {
   test("noticeSpec formats clean error notice", () => {
     const spec = noticeSpec("X", "nothing fetched");
     expect(renderRich(spec)).toContain("<b>Could not fetch X</b>");
-    expect(renderClassic(spec)).toContain("<i>nothing fetched</i>");
+    expect(renderRich(spec)).toContain("<i>nothing fetched</i>");
   });
 
   test("quoted thread collapses tweet 2+ inside Show more when fitting, falls back to /t_<id> on overflow, expands in Telegraph, and resolves /t_<id>", async () => {
@@ -508,8 +512,8 @@ describe("telegram unified MessageSpec format", () => {
     );
     const fitHtml = mediaLongCalls[0].body.rich_message.html;
     expect(fitHtml).toContain("<tg-slideshow><img src=\"https://img/q1.jpg\"/></tg-slideshow>");
-    expect(fitHtml.indexOf("https://img/q1.jpg")).toBeLessThan(fitHtml.indexOf("First part"));
-    expect(fitHtml.indexOf("First part")).toBeLessThan(fitHtml.indexOf("<details><summary>Show more</summary>"));
+    expect(fitHtml.indexOf("First part")).toBeLessThan(fitHtml.indexOf("https://img/q1.jpg"));
+    expect(fitHtml.indexOf("https://img/q1.jpg")).toBeLessThan(fitHtml.indexOf("<details><summary>Show more</summary>"));
     expect(fitHtml).toContain("Second part");
     expect(fitHtml).toContain("<cite>Quoted Thread</cite>");
     expect(fitHtml).not.toContain("/t_7101");
@@ -615,7 +619,7 @@ describe("telegram unified MessageSpec format", () => {
         target: { xUrl: "https://x.com/main/status/9000" },
       }
     );
-    expect(tgCalls[0].method).toBe("sendMessage");
+    expect(tgCalls[0].method).toBe("sendRichMessage");
     const serialized = JSON.stringify(telegraphPayload.content);
     expect(serialized).toContain("Quoted tweet 1");
     expect(serialized).toContain("Quoted tweet 2");
@@ -689,7 +693,6 @@ describe("telegram unified MessageSpec format", () => {
 
     const spec = makeMessageSpec({ sections: [{ type: "text", text: multi }] });
     expect(renderRich(spec)).toContain("<p>\u200FGemini 4 Helium از گوگل</p>");
-    expect(renderClassic(spec)).toContain("\u200FGemini 4 Helium از گوگل");
   });
 
   test("inline channel footer renders signature before date on a single line", () => {
@@ -699,9 +702,6 @@ describe("telegram unified MessageSpec format", () => {
     });
     expect(renderRich(spec)).toContain(
       '<p><a href="https://t.me/XSlaveDev">@XSlaveDev</a> · <i>19 Dec, 2026 · 01:45</i></p>'
-    );
-    expect(renderClassic(spec)).toContain(
-      '<a href="https://t.me/XSlaveDev">@XSlaveDev</a> · <i>19 Dec, 2026 · 01:45</i>'
     );
 
     const dateOnly = makeMessageSpec({
@@ -715,5 +715,108 @@ describe("telegram unified MessageSpec format", () => {
       footer: { signature: "@XSlaveDev", inlineDateWithLinks: true },
     });
     expect(renderRich(sigOnly)).toContain('<p><a href="https://t.me/XSlaveDev">@XSlaveDev</a></p>');
+  });
+
+  test("/gif sends bare sendAnimation for direct link, reply, quoted GIF, and notices when missing", async () => {
+    expect(parseCommand("/gif https://x.com/u/status/1")).toEqual({ name: "gif", args: ["https://x.com/u/status/1"] });
+
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("/2/thread/101")) {
+        return new Response(JSON.stringify({
+          thread: [{
+            id: "101",
+            text: "Look at this GIF",
+            author: { name: "G", screen_name: "g" },
+            media: { videos: [{ url: "https://video.twimg.com/tweet_video/abc.mp4", type: "gif" }] },
+          }],
+        }));
+      }
+      if (u.includes("/2/thread/102")) {
+        return new Response(JSON.stringify({
+          thread: [{
+            id: "102",
+            text: "Quoting a GIF",
+            author: { name: "Q", screen_name: "q" },
+            quote: { id: "101" },
+          }],
+        }));
+      }
+      if (u.includes("/2/status/101")) {
+        return new Response(JSON.stringify({
+          status: {
+            id: "101",
+            text: "Inner GIF",
+            author: { name: "G", screen_name: "g" },
+            media: { videos: [{ url: "https://video.twimg.com/tweet_video/abc.mp4", type: "gif" }] },
+          },
+        }));
+      }
+      if (u.includes("/2/thread/103")) {
+        return new Response(JSON.stringify({
+          thread: [{ id: "103", text: "Text only", author: { name: "T", screen_name: "t" } }],
+        }));
+      }
+      if (u.includes("api.telegram.org")) {
+        calls.push({ method: u.split("/").pop(), body: JSON.parse(init.body) });
+        return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }));
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    // 1. Direct link
+    await processTelegramUpdate(
+      { BOT_TOKEN: "1:t" },
+      { update_id: 601, message: { message_id: 10, chat: { id: 100, type: "private" }, from: { id: 901 }, text: "/gif https://x.com/g/status/101" } }
+    );
+    expect(calls.at(-1).method).toBe("sendAnimation");
+    expect(calls.at(-1).body.animation).toBe("https://video.twimg.com/tweet_video/abc.mp4");
+    expect(calls.at(-1).body.caption).toBeUndefined();
+
+    // 2. Reply to message containing X link
+    calls.length = 0;
+    await processTelegramUpdate(
+      { BOT_TOKEN: "1:t" },
+      {
+        update_id: 602,
+        message: {
+          message_id: 11,
+          chat: { id: 100, type: "private" },
+          from: { id: 902 },
+          text: "/gif",
+          reply_to_message: { message_id: 9, text: "https://x.com/g/status/101" },
+        },
+      }
+    );
+    expect(calls.at(-1).method).toBe("sendAnimation");
+    expect(calls.at(-1).body.caption).toBeUndefined();
+
+    // 3. Falls back to quoted tweet's GIF
+    calls.length = 0;
+    await processTelegramUpdate(
+      { BOT_TOKEN: "1:t" },
+      { update_id: 603, message: { message_id: 12, chat: { id: 100, type: "private" }, from: { id: 903 }, text: "/gif https://x.com/q/status/102" } }
+    );
+    expect(calls.at(-1).method).toBe("sendAnimation");
+    expect(calls.at(-1).body.animation).toBe("https://video.twimg.com/tweet_video/abc.mp4");
+
+    // 4. Notice when no GIF found
+    calls.length = 0;
+    await processTelegramUpdate(
+      { BOT_TOKEN: "1:t" },
+      { update_id: 604, message: { message_id: 13, chat: { id: 100, type: "private" }, from: { id: 904 }, text: "/gif https://x.com/t/status/103" } }
+    );
+    expect(calls.at(-1).method).toBe("sendRichMessage");
+    expect(calls.at(-1).body.rich_message.html).toContain("no GIF found");
+
+    // 5. Notice when no link given
+    calls.length = 0;
+    await processTelegramUpdate(
+      { BOT_TOKEN: "1:t" },
+      { update_id: 605, message: { message_id: 14, chat: { id: 100, type: "private" }, from: { id: 905 }, text: "/gif" } }
+    );
+    expect(calls.at(-1).method).toBe("sendRichMessage");
+    expect(calls.at(-1).body.rich_message.html).toContain("provide or reply");
   });
 });

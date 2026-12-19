@@ -78,6 +78,15 @@ export const COMMAND_HELP = {
     "• <code>/img light top 3 https://x.com/user/status/123</code>",
   ],
 
+  gif: [
+    "<b>/gif — Send Raw GIF from X Post</b>",
+    "• <code>/gif &lt;x_link&gt;</code> · Extract GIF(s) from an X/Twitter post and send them as bare Telegram animations without text or captions.",
+    "• Reply to a message containing an X link with <code>/gif</code>.",
+    "",
+    "<b>Examples</b>",
+    "• <code>/gif https://x.com/user/status/123</code>",
+  ],
+
   del: [
     "<b>/del — Delete Bot Messages</b>",
     "<i>Guarded command in groups (configurable via /perm).</i>",

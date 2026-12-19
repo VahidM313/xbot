@@ -1,12 +1,10 @@
 import {
   MAX_BINARY_UPLOAD_BYTES,
   MAX_IG_CAROUSEL,
-  MAX_PLAIN_TEXT_CHUNKS,
   RICH_MESSAGE_BLOCK_LIMIT,
   RICH_MESSAGE_CHAR_LIMIT,
   RICH_MESSAGE_MEDIA_LIMIT,
   TELEGRAM_CAPTION_VISIBLE_LIMIT,
-  TELEGRAM_MESSAGE_MAX,
   TELEGRAM_TEXT_LIMIT,
   TG_UPLOAD_TIMEOUT_MS,
 } from "../../config.js";
@@ -138,16 +136,6 @@ function renderRichTable(headers, rows, rtl = false) {
   return `<table bordered striped compact${rtl ? ' dir="rtl"' : ""}>${headRow}${rows.map((r) => tr("td", r)).join("")}</table>`;
 }
 
-function renderClassicTable(headers, rows) {
-  const out = [];
-  if (headers?.[0]) out.push(headers[0]);
-  for (const [name, ...rest] of rows) {
-    const parts = rest.map((c, i) => (c ? (headers?.[i + 1] ? `${headers[i + 1]}: ${c}` : c) : "")).filter(Boolean);
-    out.push(parts.length ? `${name}: ${parts.join(" · ")}` : name);
-  }
-  return out.join("\n");
-}
-
 function renderQuoteRich(s) {
   const isExp = Boolean(s.collapsed || s.expandable || (!s.sections?.length && String(s.text || "").length > 420));
   const contentParts = [];
@@ -185,22 +173,6 @@ function renderQuoteRich(s) {
   return `<blockquote${isExp ? " expandable" : ""}>\n${parts.join("\n")}\n</blockquote>`;
 }
 
-function flattenQuoteClassic(s, depth = 0) {
-  const head = s.headerHtml ? `${depth > 0 ? "── " : ""}${s.headerHtml}` : "";
-  const cmd = s.commandHtml ? s.commandHtml : "";
-  let bodyPart = "";
-  if (s.sections?.length) {
-    bodyPart = renderClassic({ sections: s.sections });
-  } else {
-    const tr = s.translation ? `<i>Translated from ${escapeHtml(s.translation)}:</i>` : "";
-    const body = escapeHtml(ensureRtlText(String(s.text || "").trim()));
-    bodyPart = [[tr, body].filter(Boolean).join("\n"), s.details?.classicBody || ""].filter(Boolean).join("\n\n");
-  }
-  const own = [head, bodyPart, cmd].filter(Boolean).join("\n\n");
-  const kids = (s.children || []).filter(Boolean).map((c) => flattenQuoteClassic(c, depth + 1));
-  return [own, ...kids].filter(Boolean).join("\n\n");
-}
-
 function collectQuoteMedia(s) {
   if (!s) return [];
   return [
@@ -209,11 +181,6 @@ function collectQuoteMedia(s) {
     ...(s.sections?.length ? collectSpecMedia({ sections: s.sections }) : []),
     ...(s.children || []).flatMap(collectQuoteMedia),
   ];
-}
-
-function quoteHasRichContent(s) {
-  if (!s) return false;
-  return Boolean(s.collapsed || s.media?.length || s.article || s.details || s.sections?.length || s.commandHtml || s.children?.length || s.citeHtml);
 }
 
 function renderHeaderHtml(header) {
@@ -253,39 +220,14 @@ function renderFooterRich(footer) {
   return lines.join("\n");
 }
 
-function renderFooterClassic(footer) {
-  if (!footer) return "";
-  const lines = [];
-  const meta = [footer.date ? escapeHtml(footer.date) : "", footer.stats ? escapeHtml(footer.stats) : ""].filter(Boolean).join(" · ");
-  const linkTags = (footer.links || []).map((l) => `<a href="${escapeHtml(l.url)}">${escapeHtml(l.label)}</a>`).join(" · ");
-  const sigHtml = formatFooterSignature(footer.signature);
-  if (footer.inlineDateWithLinks) {
-    const combined = [sigHtml, meta ? `<i>${meta}</i>` : "", linkTags].filter(Boolean).join(" · ");
-    if (combined) lines.push(combined);
-  } else {
-    if (meta) lines.push(`<i>${meta}</i>`);
-    if (linkTags) lines.push(linkTags);
-    if (sigHtml) lines.push(sigHtml);
-  }
-  return lines.join("\n");
-}
-
 export function renderRich(spec) {
   const tokens = [];
   const sections = spec?.sections || [];
-  const mediaFirstIdx = spec?.options?.mediaFirst ? sections.findIndex((s) => s.type === "media" && s.items?.length) : -1;
-  if (mediaFirstIdx !== -1) {
-    const topMediaHtml = renderRichMediaHtml(sections[mediaFirstIdx].items, {
-      preferSlideshow: sections[mediaFirstIdx].preferSlideshow,
-    });
-    if (topMediaHtml) tokens.push({ html: topMediaHtml, mode: "normal" });
-  }
 
   const headerHtml = renderHeaderHtml(spec?.header);
-  if (headerHtml) tokens.push({ html: `<p>${headerHtml}</p>`, mode: mediaFirstIdx !== -1 ? "tight" : "normal" });
+  if (headerHtml) tokens.push({ html: `<p>${headerHtml}</p>`, mode: "normal" });
 
   for (let idx = 0; idx < sections.length; idx++) {
-    if (idx === mediaFirstIdx) continue;
     const s = sections[idx];
     if (s.type === "threadBreak") {
       tokens.push({ html: "", mode: "tightNext" });
@@ -354,63 +296,10 @@ export function renderRich(spec) {
   return out;
 }
 
-export function renderClassic(spec) {
-  const blocks = [];
-  const headerHtml = renderHeaderHtml(spec?.header);
-  if (headerHtml) blocks.push(headerHtml);
-
-  for (const s of spec?.sections || []) {
-    if (s.type === "threadBreak" || s.type === "gap") continue;
-    if (s.type === "divider") {
-      blocks.push("────────");
-    } else if (s.type === "heading") {
-      blocks.push(`<b>${escapeHtml(s.text)}</b>`);
-    } else if (s.type === "text") {
-      const tr = s.translation ? `<i>Translated from ${escapeHtml(s.translation)}:</i>` : "";
-      const body = [s.prefixHtml || "", escapeHtml(ensureRtlText(String(s.text || "").trim()))].filter(Boolean).join(" ");
-      const txt = [tr, body].filter(Boolean).join("\n");
-      if (txt) blocks.push(txt);
-    } else if (s.type === "quote") {
-      const isExp = Boolean(s.collapsed || s.expandable || String(s.text || "").length > 420);
-      blocks.push(`<blockquote${isExp ? " expandable" : ""}>${flattenQuoteClassic(s)}</blockquote>`);
-    } else if (s.type === "table") {
-      blocks.push(renderClassicTable(s.headers, s.rows));
-    } else if (s.type === "list") {
-      blocks.push((s.items || []).map((it) => `• <b>${escapeHtml(it.label)}:</b> ${it.valueHtml ?? escapeHtml(it.value)}`).join("\n"));
-    } else if (s.type === "details") {
-      blocks.push(`<b>${escapeHtml(s.summary)}</b>\n${s.classicBody || ""}`);
-    } else if (s.type === "raw" && (s.classic ?? s.rich)) {
-      blocks.push(s.classic ?? htmlToPlainText(s.rich));
-    }
-  }
-
-  const footer = renderFooterClassic(spec?.footer);
-  if (footer) blocks.push(footer);
-  return blocks.filter(Boolean).join("\n\n");
-}
-
 export function collectSpecMedia(spec) {
   return (spec?.sections || []).flatMap((s) =>
     s.type === "media" ? s.items || [] : s.type === "details" ? s.media || [] : s.type === "quote" ? collectQuoteMedia(s) : []
   );
-}
-
-export function mustUseClassic(spec) {
-  const opts = spec?.options || {};
-  if (opts.preferClassic || opts.disableRich || opts.previewUrl) return true;
-  const sections = spec?.sections || [];
-  const hasRichOnly = sections.some(
-    (s) => s.type === "threadBreak" || s.type === "table" || s.type === "details" || s.type === "divider" || (s.type === "quote" && quoteHasRichContent(s))
-  );
-  if (hasRichOnly) return false;
-  const media = collectSpecMedia(spec);
-  if (media.length === 1) {
-    if (opts.richIfLongCaption && visibleHtmlLength(renderClassic(spec)) > TELEGRAM_CAPTION_VISIBLE_LIMIT) {
-      return false;
-    }
-    return true;
-  }
-  return false;
 }
 
 export function htmlToPlainText(html) {
@@ -439,49 +328,6 @@ export function splitPlainText(text, limit = TELEGRAM_TEXT_LIMIT) {
   }
   if (rest) chunks.push(rest);
   return chunks.filter(Boolean);
-}
-
-async function sendPlainTextChunks(botToken, chatId, replyParams, html) {
-  const plain = htmlToPlainText(html);
-  if (!plain) return null;
-  const chunks = splitPlainText(plain);
-  const capped = chunks.slice(0, MAX_PLAIN_TEXT_CHUNKS);
-  if (chunks.length > capped.length) capped[capped.length - 1] += "\n\n[truncated]";
-  let lastId = null;
-  let rp = replyParams;
-  for (const chunk of capped) {
-    const res = await tgCall(botToken, "sendMessage", {
-      chat_id: chatId,
-      text: chunk,
-      link_preview_options: { is_disabled: true },
-      ...(rp ? { reply_parameters: rp } : {}),
-    });
-    if (!res.ok) break;
-    lastId = res.result?.message_id ?? lastId;
-    if (lastId) rp = null;
-  }
-  return lastId;
-}
-
-export async function sendTextReply(botToken, chatId, replyParams, html, previewUrl = null, replyMarkup = null) {
-  if (!html) return null;
-  const linkPreviewOptions = previewUrl
-    ? { is_disabled: false, url: previewUrl, prefer_large_media: true, show_above_text: false }
-    : { is_disabled: true };
-
-  if (html.length <= TELEGRAM_MESSAGE_MAX) {
-    const res = await tgCall(botToken, "sendMessage", {
-      chat_id: chatId,
-      text: html,
-      parse_mode: "HTML",
-      link_preview_options: linkPreviewOptions,
-      ...(replyParams ? { reply_parameters: replyParams } : {}),
-      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-    });
-    if (res.ok) return res.result?.message_id ?? null;
-    if (res.status !== 400) return null;
-  }
-  return sendPlainTextChunks(botToken, chatId, replyParams, html);
 }
 
 export async function sendAudioReply(botToken, chatId, replyParams, audioUrl, captionHtml = "") {
@@ -701,10 +547,10 @@ async function sendSingleMedia(botToken, chatId, replyParams, item, captionHtml)
   return { messageId: null, error: uploaded.error || res.error };
 }
 
-export async function sendMediaReply(botToken, chatId, replyParams, mediaItems, captionHtml) {
+export async function sendMediaReply(botToken, chatId, replyParams, mediaItems, captionHtml = "") {
   if (!mediaItems?.length) return { messageId: null, error: "No media items" };
   const cappedItems = mediaItems.slice(0, MAX_IG_CAROUSEL);
-  const [inlineCaption, captionRest] = splitHtmlCaption(captionHtml || "");
+  const [inlineCaption] = splitHtmlCaption(captionHtml || "");
 
   const albumItems = cappedItems.filter((i) => i.type !== "animation");
   const gifItems = cappedItems.filter((i) => i.type === "animation");
@@ -745,7 +591,6 @@ export async function sendMediaReply(botToken, chatId, replyParams, mediaItems, 
     else if (!sent.messageId && sent.error) lastError = sent.error;
   }
 
-  if (firstMsgId && captionRest) await sendTextReply(botToken, chatId, { message_id: firstMsgId }, captionRest, null);
   return { messageId: firstMsgId, error: firstMsgId ? null : lastError };
 }
 
@@ -766,27 +611,17 @@ export async function sendRichReply(botToken, chatId, replyParams, html, replyMa
   return { messageId: null, error: res.error };
 }
 
-export async function sendMessageSpec(env, dest, spec, { classicFallback = null } = {}) {
+export async function sendMessageSpec(env, dest, spec) {
   const opts = spec?.options || {};
   const replyParams = opts.replyParams || buildReplyParameters(opts.replyTo, opts.quoteText);
-  const useClassic = mustUseClassic(spec);
-
-  if (!useClassic && !richMessagesUnsupported) {
-    const richHtml = renderRich(spec);
-    if (richHtml && richHtml.length <= RICH_MESSAGE_CHAR_LIMIT) {
-      const rich = await sendRichReply(env.BOT_TOKEN, dest, replyParams, richHtml, opts.replyMarkup || null);
-      if (rich.messageId) return rich.messageId;
-      logError("rich message refused, sending classic format", rich.error);
-    }
+  const richHtml = renderRich(spec);
+  if (!richHtml) return null;
+  if (richHtml.length > RICH_MESSAGE_CHAR_LIMIT) {
+    logError("rich message exceeds limit", `${richHtml.length} > ${RICH_MESSAGE_CHAR_LIMIT}`);
+    return null;
   }
-
-  if (classicFallback) return classicFallback(replyParams);
-
-  const media = collectSpecMedia(spec);
-  const classicHtml = renderClassic(spec);
-  if (media.length > 0) {
-    const sent = await sendMediaReply(env.BOT_TOKEN, dest, replyParams, media, classicHtml);
-    if (sent.messageId) return sent.messageId;
-  }
-  return sendTextReply(env.BOT_TOKEN, dest, replyParams, classicHtml, opts.previewUrl || null, opts.replyMarkup || null);
+  const rich = await sendRichReply(env.BOT_TOKEN, dest, replyParams, richHtml, opts.replyMarkup || null);
+  if (rich.messageId) return rich.messageId;
+  logError("rich message failed", rich.error);
+  return null;
 }

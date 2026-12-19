@@ -19,7 +19,7 @@ import {
   handleDateCommand,
   handleTimeCommand,
 } from "./handlers/datetime.js";
-import { handleImgCommand, handleThreadLookupCommand, handleTopCommand, handleUpCommand } from "./handlers/links.js";
+import { handleGifCommand, handleImgCommand, handleThreadLookupCommand, handleTopCommand, handleUpCommand } from "./handlers/links.js";
 import { handleListCommand } from "./handlers/list.js";
 import { handlePriceCmd } from "./handlers/price.js";
 
@@ -28,6 +28,7 @@ const HANDLERS = {
   up: handleUpCommand,
   top: handleTopCommand,
   img: handleImgCommand,
+  gif: handleGifCommand,
   t: handleThreadLookupCommand,
   del: handleDelCommand,
   list: handleListCommand,

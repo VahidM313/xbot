@@ -26,6 +26,7 @@ export async function handleHelpCommand(ctx) {
     "• <code>/up</code> · Fetch X post with parent context",
     "• <code>/top [n]</code> · Include top N replies in expandable quotes",
     "• <code>/img [dark|dim|light] [up|top]</code> · Render X post card PNG",
+    "• <code>/gif &lt;x_link&gt;</code> · Send GIF from X post as a raw animation",
     "• <code>/del [last|N|links]</code> · Remove bot messages",
     "",
     "<b>بازار و تبدیل ارز</b>",

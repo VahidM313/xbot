@@ -17,7 +17,7 @@ import {
 } from "../src/platforms/instagram/service.js";
 import { parseInstagramTarget } from "../src/platforms/instagram/target.js";
 import { buildInstagramSpec, linkifyInstagramText, presentInstagram } from "../src/platforms/telegram/presenters/instagram.js";
-import { renderClassic, renderRich } from "../src/platforms/telegram/render.js";
+import { renderRich } from "../src/platforms/telegram/render.js";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -316,16 +316,13 @@ describe("platforms/instagram", () => {
       proxyHost: "oginstagram.com",
     };
 
-    const classic = renderClassic(buildInstagramSpec(best));
-    expect(classic).toContain('📷 <b>Alice</b> · <a href="https://www.instagram.com/alice_ig/">@alice_ig</a>');
-    expect(classic).toContain("<i>Translated from Spanish:</i>");
-    expect(classic).toContain('<blockquote expandable><a href="https://www.instagram.com/explore/tags/one/">#one</a>');
-    expect(classic).toContain("Slide 2/2");
-    expect(classic).toContain("10 Dec, 2026");
-
     const rich = renderRich(buildInstagramSpec(best));
-    expect(rich).toContain("<blockquote expandable>");
+    expect(rich).toContain('📷 <b>Alice</b> · <a href="https://www.instagram.com/alice_ig/">@alice_ig</a>');
     expect(rich).toContain("Translated from Spanish:");
+    expect(rich).toContain('<blockquote expandable>\n<p><a href="https://www.instagram.com/explore/tags/one/">#one</a>');
+    expect(rich).toContain("Slide 2/2");
+    expect(rich).toContain("10 Dec, 2026");
+    expect(rich.indexOf("Translated from Spanish:")).toBeLessThan(rich.indexOf("<tg-slideshow>"));
 
     const tgCalls = [];
     globalThis.fetch = async (url, init = {}) => {
@@ -337,13 +334,11 @@ describe("platforms/instagram", () => {
     };
 
     const singleSensitive = { ...best, media: [{ type: "photo", url: "https://cdn.example/1.jpg" }], imgIndex: undefined };
-    await presentInstagram({ BOT_TOKEN: "1:t" }, 10, { message_id: 5 }, singleSensitive, { noblur: false });
-    expect(tgCalls[0].method).toBe("sendPhoto");
-    expect(tgCalls[0].body.has_spoiler).toBe(true);
+    expect(buildInstagramSpec(singleSensitive, { noblur: false }).sections.find((s) => s.type === "media").items[0].spoiler).toBe(true);
+    expect(buildInstagramSpec(singleSensitive, { noblur: true }).sections.find((s) => s.type === "media").items[0].spoiler).toBeUndefined();
 
-    tgCalls.length = 0;
-    await presentInstagram({ BOT_TOKEN: "1:t" }, 10, { message_id: 5 }, singleSensitive, { noblur: true });
-    expect(tgCalls[0].body.has_spoiler).toBeUndefined();
+    await presentInstagram({ BOT_TOKEN: "1:t" }, 10, { message_id: 5 }, singleSensitive, { noblur: false });
+    expect(tgCalls[0].method).toBe("sendRichMessage");
   });
 
   test("globalRepo persists IG mirror order and /health ig reports sample probes and saved order", async () => {

@@ -39,8 +39,8 @@ export function makeMessageSpec({ header = null, sections = [], footer = null, o
 export function noticeSpec(title, reason, { replyTo = null } = {}) {
   return makeMessageSpec({
     sections: [
-      { type: "raw", rich: `<p><b>Could not fetch ${escapeHtml(title)}</b></p>`, classic: `<b>Could not fetch ${escapeHtml(title)}</b>` },
-      { type: "raw", rich: `<p><i>${escapeHtml(reason)}</i></p>`, classic: `<i>${escapeHtml(reason)}</i>` },
+      { type: "raw", rich: `<p><b>Could not fetch ${escapeHtml(title)}</b></p>` },
+      { type: "raw", rich: `<p><i>${escapeHtml(reason)}</i></p>` },
     ],
     options: replyTo ? { replyTo } : {},
   });
@@ -51,7 +51,7 @@ export function replyTextSpec(lines, { replyTo = null, quoteText = "" } = {}) {
     sections: lines.map((line) =>
       line === ""
         ? { type: "gap" }
-        : { type: "raw", rich: `<p>${line}</p>`, classic: line, tight: true }
+        : { type: "raw", rich: `<p>${line}</p>`, tight: true }
     ),
     options: { ...(replyTo ? { replyTo } : {}), ...(quoteText ? { quoteText } : {}) },
   });
@@ -61,6 +61,6 @@ export function tableSpec({ title = "", headers = [], rows = [], rtl = false, no
   const sections = [];
   if (title) sections.push({ type: "heading", text: title });
   if (rows.length) sections.push({ type: "table", headers, rows, rtl });
-  for (const n of notes.filter(Boolean)) sections.push({ type: "raw", rich: `<p>${n}</p>`, classic: n });
+  for (const n of notes.filter(Boolean)) sections.push({ type: "raw", rich: `<p>${n}</p>` });
   return makeMessageSpec({ sections, options: replyTo ? { replyTo } : {} });
 }

@@ -5,7 +5,7 @@ import { logError } from "../util.js";
 import { buildReplyParameters } from "./telegram/client.js";
 import { sendImages } from "./telegram/media-send.js";
 import { noticeSpec } from "./telegram/message.js";
-import { sendMessageSpec } from "./telegram/render.js";
+import { sendMediaReply, sendMessageSpec } from "./telegram/render.js";
 import { presentInstagram } from "./telegram/presenters/instagram.js";
 import { presentReddit } from "./telegram/presenters/reddit.js";
 import { presentX } from "./telegram/presenters/x.js";
@@ -14,6 +14,7 @@ import { resolveInstagram } from "./instagram/service.js";
 import { parseRedditTarget } from "./reddit/target.js";
 import { resolveReddit } from "./reddit/service.js";
 import { parseXTarget } from "./x/target.js";
+import { extractXMediaItems } from "./x/media.js";
 import { resolveX, resolveXCards } from "./x/service.js";
 import { cardTheme } from "./x/card.js";
 
@@ -152,4 +153,45 @@ export async function processImgTargets(env, dest, targets, args = [], { replyTo
   }
 
   return sendImages(env, dest, buildReplyParameters(replyTo), images, "");
+}
+
+function collectXAnimations(resolved) {
+  if (!resolved) return [];
+  if (resolved.kind === "post") {
+    const own = extractXMediaItems(resolved.post).filter((m) => m.type === "animation");
+    if (own.length > 0) return own;
+    return (resolved.chain || []).slice(1).flatMap((n) => extractXMediaItems(n)).filter((m) => m.type === "animation");
+  }
+  if (resolved.kind === "thread") {
+    const own = (resolved.thread || []).flatMap((n) => extractXMediaItems(n)).filter((m) => m.type === "animation");
+    if (own.length > 0) return own;
+    return (resolved.chains || [])
+      .flatMap((c) => c.slice(1))
+      .flatMap((n) => extractXMediaItems(n))
+      .filter((m) => m.type === "animation");
+  }
+  return [];
+}
+
+export async function processGifTargets(env, dest, targets, { replyTo = null } = {}) {
+  const xTarget = targets.find((t) => t.platform === "x" && t.id);
+  if (!xTarget) {
+    return sendMessageSpec(env, dest, noticeSpec("X GIF", "provide or reply to an X/Twitter post link.", { replyTo }));
+  }
+
+  const resolved = await resolveX(xTarget);
+  if (!resolved) {
+    return sendMessageSpec(env, dest, noticeSpec("X GIF", "nothing fetched from FixupX for this link.", { replyTo }));
+  }
+
+  const animations = collectXAnimations(resolved);
+  if (animations.length === 0) {
+    return sendMessageSpec(env, dest, noticeSpec("X GIF", "no GIF found in this X/Twitter post.", { replyTo }));
+  }
+
+  const sent = await sendMediaReply(env.BOT_TOKEN, dest, buildReplyParameters(replyTo), animations, "");
+  if (!sent.messageId) {
+    return sendMessageSpec(env, dest, noticeSpec("X GIF", sent.error || "could not send GIF.", { replyTo }));
+  }
+  return sent.messageId;
 }

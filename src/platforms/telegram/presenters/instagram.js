@@ -91,7 +91,6 @@ export function buildInstagramSpec(best, { replyParams = null, noblur = false } 
     sections.push({
       type: "raw",
       rich: `<p><i>${escapeHtml(label)}</i></p>`,
-      classic: `<i>${escapeHtml(label)}</i>`,
       tight: true,
     });
   }
@@ -100,17 +99,14 @@ export function buildInstagramSpec(best, { replyParams = null, noblur = false } 
     sections.push({
       type: "raw",
       rich: linkifiedRichParagraphs(displayCaption),
-      classic: linkifyInstagramText(displayCaption),
     });
   }
 
   if (hashtags) {
     const richTags = linkifiedRichParagraphs(hashtags);
-    const classicTags = linkifyInstagramText(hashtags);
     sections.push({
       type: "raw",
       rich: `<blockquote expandable>\n${richTags}\n</blockquote>`,
-      classic: `<blockquote expandable>${classicTags}</blockquote>`,
     });
   }
 
@@ -136,7 +132,6 @@ export function buildInstagramSpec(best, { replyParams = null, noblur = false } 
     },
     options: {
       ...(replyParams ? { replyParams } : {}),
-      ...(best.media?.length === 1 ? { preferClassic: true } : {}),
     },
   });
 }

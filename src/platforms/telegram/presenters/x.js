@@ -2,7 +2,6 @@ import {
   RICH_MESSAGE_BLOCK_LIMIT,
   RICH_MESSAGE_CHAR_LIMIT,
   RICH_MESSAGE_MEDIA_LIMIT,
-  TELEGRAM_CAPTION_VISIBLE_LIMIT,
 } from "../../../config.js";
 import { escapeHtml, formatDateTime } from "../../../util.js";
 import { extractXMediaItems } from "../../x/media.js";
@@ -11,11 +10,9 @@ import { makeMessageSpec, noticeSpec, xHeaderHtml } from "../message.js";
 import {
   collectSpecMedia,
   countRichBlocks,
-  renderClassic,
   renderRich,
   sendMessageSpec,
   textToRichParagraphs,
-  visibleHtmlLength,
 } from "../render.js";
 import { createInstantViewPage, createThreadTelegraphPage } from "../telegraph.js";
 
@@ -78,7 +75,6 @@ function appendNodeSections(sections, node, { tight = false } = {}) {
       type: "details",
       summary: `Article: ${node.article.title || "Article"}`,
       richBody: textToRichParagraphs(body),
-      classicBody: escapeHtml(body),
       open: true,
     });
   }
@@ -164,7 +160,6 @@ function buildPostSpec(
     channel = null,
     replyParams = null,
     replyMarkup = null,
-    previewUrl = null,
     parent = null,
     topReplyChains = [],
     includeQuotedThread = true,
@@ -183,34 +178,15 @@ function buildPostSpec(
   }
   appendTopReplySections(sections, topReplyChains, { includeQuotedThread, channel, botUsername });
 
-  const singleHeadMedia =
-    extractXMediaItems(head).length === 1 &&
-    quoteNodes.length === 0 &&
-    !parent &&
-    topReplyChains.length === 0 &&
-    !head.article;
-
-  const spec = makeMessageSpec({
+  return makeMessageSpec({
     header: { html: xHeaderHtml(head, { label }) },
     sections,
     footer: footerOf(channel, head),
     options: {
       ...(replyParams ? { replyParams } : {}),
       ...(replyMarkup ? { replyMarkup } : {}),
-      ...(previewUrl && quoteNodes.length === 0 && !parent && topReplyChains.length === 0 ? { previewUrl } : {}),
     },
   });
-
-  if (singleHeadMedia) {
-    if (visibleHtmlLength(renderClassic(spec)) > TELEGRAM_CAPTION_VISIBLE_LIMIT) {
-      spec.options.richIfLongCaption = true;
-      spec.options.mediaFirst = true;
-    } else {
-      spec.options.preferClassic = true;
-    }
-  }
-
-  return spec;
 }
 
 function splitFirstParagraph(text, limit) {
@@ -263,7 +239,6 @@ function buildUnifiedThreadSections(
           type: "details",
           summary: `Article: ${post.article.title || "Article"}`,
           richBody: textToRichParagraphs(body),
-          classicBody: escapeHtml(body),
           open: true,
         },
       });
@@ -286,13 +261,6 @@ function buildUnifiedThreadSections(
   const shouldFold = useShowMore && (totalTextChars > THREAD_SHOW_MORE_MIN_CHARS || totalMedia > 1);
   if (!shouldFold) return units.map((u) => u.section);
 
-  const orderedUnits = [...units];
-  const firstMediaIdx = orderedUnits.findIndex((u) => u.kind === "media" && u.postIndex === 0);
-  if (firstMediaIdx > 0) {
-    const [leadMedia] = orderedUnits.splice(firstMediaIdx, 1);
-    orderedUnits.unshift(leadMedia);
-  }
-
   const visible = [];
   const hidden = [];
   let used = 0;
@@ -300,8 +268,13 @@ function buildUnifiedThreadSections(
   let hasText = false;
   let hasMedia = false;
 
-  for (const u of orderedUnits) {
+  for (const u of units) {
     if (moved) {
+      if (u.kind === "media" && u.postIndex === 0 && !hasMedia) {
+        visible.push(u.section);
+        hasMedia = true;
+        continue;
+      }
       hidden.push(u.section);
       continue;
     }
@@ -354,7 +327,6 @@ function buildUnifiedThreadSections(
       type: "details",
       summary: "Show more",
       richBody: renderRich(hiddenSpec),
-      classicBody: renderClassic(hiddenSpec),
       media: collectSpecMedia(hiddenSpec),
       open: false,
     });
@@ -407,7 +379,6 @@ async function presentArticle(env, dest, replyParams, resolved, { label = "", ch
       type: "details",
       summary: "Read preview",
       richBody: textToRichParagraphs(preview),
-      classicBody: escapeHtml(preview),
       open: false,
     });
   } else if (fullBody) {
@@ -462,11 +433,13 @@ async function presentThread(env, dest, replyParams, resolved, { labelPrefix = "
         {
           type: "raw",
           rich: `<p><a href="${escapeHtml(telegraphUrl)}">Instant View</a></p>`,
-          classic: `<a href="${escapeHtml(telegraphUrl)}">Instant View</a>`,
         },
       ],
       footer: footerOf(channel, thread[0]),
-      options: { ...(replyParams ? { replyParams } : {}), ...(replyMarkup ? { replyMarkup } : {}), previewUrl: telegraphUrl, preferClassic: true },
+      options: {
+        ...(replyParams ? { replyParams } : {}),
+        replyMarkup: mergeInstantViewButton(telegraphUrl, replyMarkup, "📖 Read Full Thread (Instant View)"),
+      },
     });
     return sendMessageSpec(env, dest, spec);
   }
@@ -529,7 +502,6 @@ export async function presentX(env, dest, replyParams, resolved, { label = "", l
     channel,
     replyParams,
     replyMarkup,
-    previewUrl: resolved.externalLink || null,
     parent: resolved.parent || null,
     topReplyChains: resolved.topReplyChains || [],
     botUsername,
