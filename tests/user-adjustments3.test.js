@@ -66,7 +66,7 @@ describe("user round-3 adjustments", () => {
 
     const html = sent[0].rich_message.html;
     expect(html).toContain("<b>Ali</b> 🔹");
-    expect(html).toContain("<tg-slideshow><video src=\"https://v/1.mp4\"></video></tg-slideshow>");
+    expect(html).toContain("<tg-collage><video src=\"https://v/1.mp4\"></video></tg-collage>");
     expect(html).toContain("<blockquote expandable>");
     expect(html).toContain("<cite>Quote L1</cite>");
     expect(html).toContain("<cite>Quote L2</cite>");

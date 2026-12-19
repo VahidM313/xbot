@@ -280,9 +280,9 @@ describe("telegram unified MessageSpec format", () => {
   test("single photo/video/GIF tweet (short or long) sends as Rich format with media below text", async () => {
     const longText = "Long caption ".repeat(110).trim();
     const cases = [
-      { label: "photo", media: { photos: [{ url: "https://pbs.twimg.com/media/p1.jpg" }] }, tag: "<img " },
-      { label: "video", media: { videos: [{ url: "https://video.twimg.com/ext_tw_video/v1.mp4", type: "video" }] }, tag: "<video " },
-      { label: "gif", media: { videos: [{ url: "https://video.twimg.com/tweet_video/g1.mp4", type: "gif" }] }, tag: "<video src=\"tg://video?id=anim_" },
+      { label: "photo", media: { photos: [{ url: "https://pbs.twimg.com/media/p1.jpg" }] }, tag: "<tg-slideshow><img " },
+      { label: "video", media: { videos: [{ url: "https://video.twimg.com/ext_tw_video/v1.mp4", type: "video" }] }, tag: "<tg-collage><video " },
+      { label: "gif", media: { videos: [{ url: "https://video.twimg.com/tweet_video/g1.mp4", type: "gif" }] }, tag: "<tg-collage><video src=\"tg://video?id=anim_" },
     ];
     for (const c of cases) {
       const calls = captureTelegram();

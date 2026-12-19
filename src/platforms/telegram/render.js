@@ -61,8 +61,11 @@ export function renderRichMediaHtml(mediaItems, { preferSlideshow = false, capti
     return `<img src="${escapeHtml(item.url)}"/>`;
   };
   if (capped.length === 1) {
-    const one = renderOne(capped[0]);
-    return one ? `<tg-slideshow>${one}</tg-slideshow>` : "";
+    const item = capped[0];
+    const one = renderOne(item);
+    if (!one) return "";
+    const singleTag = item.type === "video" || item.type === "animation" ? "tg-collage" : "tg-slideshow";
+    return `<${singleTag}>${one}</${singleTag}>`;
   }
 
   const tag = preferSlideshow || capped.length > 4 ? "tg-slideshow" : "tg-collage";
